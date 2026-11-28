@@ -139,8 +139,8 @@ const SiteHeader = () => {
 
         <Link
           to="/#pilot"
-          aria-label="Book a 30-minute slot"
-          title={compact ? "Book a 30-minute slot" : undefined}
+          aria-label="Book a 15-minute slot"
+          title={compact ? "Book a 15-minute slot" : undefined}
           className={cn(
             "group inline-flex h-11 shrink-0 items-center rounded-full bg-[#0F6B5C] text-sm font-semibold text-white no-underline shadow-[0_6px_18px_-8px_rgba(15,107,92,0.7)] hover:bg-[#0A4D42] hover:text-white md:text-[15px]",
             motion,
@@ -155,7 +155,7 @@ const SiteHeader = () => {
               compact ? "max-w-0 pr-0 opacity-0" : "max-w-[14rem] pr-2 opacity-100",
             )}
           >
-            Book a 30-minute slot
+            Book a 15-minute slot
           </span>
           <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/20 transition-transform group-hover:translate-x-0.5">
             <ArrowRight className="h-4 w-4" />

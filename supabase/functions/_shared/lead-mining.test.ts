@@ -1,0 +1,206 @@
+import { describe, expect, it } from "vitest";
+import {
+  bestCompanyMatch,
+  businessEmails,
+  companyNamesIn,
+  consentBasisFor,
+  flagGap,
+  guessUkBased,
+  isSuppressed,
+  legalFormOf,
+  noticeRefFromTitle,
+  parseNotice,
+  pipelineCsv,
+  productFromTitle,
+  sourceReport,
+  type PipelineLead,
+} from "./lead-mining";
+
+// Trimmed from a real notice (2610-0144) on GOV.UK.
+const NOTICE_HTML = `
+<h2 id="summary">Summary</h2>
+<p>Product: Ancient Wisdom Bath Donut</p>
+<p>Corrective action: The local authority has required that the product is withdrawn from the market and recalled by the wholesaler, AW Aromatics Limited (“Ancient Wisdom”).</p>
+<h2 id="product-information">Product information</h2>
+<table>
+  <thead><tr><th scope="col">Type</th><th scope="col">Cosmetics, personal care and grooming – Bath Additives</th></tr></thead>
+  <tbody>
+    <tr><td>Brand</td><td>Ancient Wisdom </td></tr>
+    <tr><td>Batch number</td><td>65</td></tr>
+    <tr><td>Country of Origin</td><td>United Kingdom</td></tr>
+  </tbody>
+</table>
+<h2 id="hazard">Hazard</h2>
+<p>The product does not have an ingredients list and the Responsible Person is not named.</p>`;
+
+const lead = (over: Partial<PipelineLead> = {}): PipelineLead => ({
+  brand: "Rose & Co",
+  stage: "3 Contact found",
+  channel: "Email",
+  next_action: null,
+  next_action_date: null,
+  priority: "B",
+  gap_type: "Missing ingredient list",
+  source_ref: "2610-0001",
+  source_url: "https://www.gov.uk/x",
+  notice_date: "2026-11-01",
+  uk_based: "Yes",
+  business_type: "UK brand",
+  contact_name: null,
+  contact_role: null,
+  email: "hello@roseandco.co.uk",
+  linkedin_url: null,
+  consent_basis: "Ltd or LLP: B2B email with opt-out",
+  last_touch: null,
+  notes: null,
+  source: "OPSS notice",
+  website: "https://www.roseandco.co.uk",
+  company_number: "12345678",
+  ...over,
+});
+
+describe("reading a notice", () => {
+  it("pulls the ref, brand, country, type and company names", () => {
+    const n = parseNotice("Product Recall: Ancient Wisdom Bath Donut (2610-0144)", NOTICE_HTML);
+    expect(n.ref).toBe("2610-0144");
+    expect(n.brand).toBe("Ancient Wisdom");
+    expect(n.productName).toBe("Ancient Wisdom Bath Donut");
+    expect(n.countryOfOrigin).toBe("United Kingdom");
+    expect(n.productType).toContain("Bath Additives");
+    expect(n.companyNames).toEqual(["AW Aromatics Limited"]);
+  });
+
+  it("leaves the product table out of the hazard text", () => {
+    const n = parseNotice("Product Recall: X (2610-0144)", NOTICE_HTML);
+    expect(n.hazardText).not.toContain("Batch number");
+    expect(n.fullText).toContain("Batch number");
+  });
+
+  it("reads refs with a letter suffix and the product from the title", () => {
+    expect(noticeRefFromTitle("Product Safety Report: Even Tone Face Cream (2508-0200g)")).toBe("2508-0200g");
+    expect(noticeRefFromTitle("No ref here")).toBeNull();
+    expect(productFromTitle("Product Safety Report: Bare Anatomy Shampoo sold via Amazon, eBay (2607-0164)")).toEqual({
+      productName: "Bare Anatomy Shampoo",
+      soldVia: "Amazon, eBay",
+    });
+  });
+
+  it("finds Ltd and LLP names without the words around them", () => {
+    expect(companyNamesIn("imported by the distributor Glow Beauty Ltd. and sold by Rose LLP, London")).toEqual([
+      "Glow Beauty Ltd",
+      "Rose LLP",
+    ]);
+  });
+});
+
+describe("flagging label gaps", () => {
+  it("prefers the strongest, most specific phrase", () => {
+    const f = flagGap("The product does not have an ingredients list and the Responsible Person is not named.");
+    expect(f?.confidence).toBe("high");
+    expect(["Missing ingredient list", "Missing RP name or address"]).toContain(f?.gapType);
+    expect(f?.matchedPhrases).toEqual(expect.arrayContaining(["ingredients list", "responsible person"]));
+  });
+
+  it("marks banned-substance notices low confidence", () => {
+    const f = flagGap("It contains mercury, which is prohibited in cosmetic products.");
+    expect(f?.confidence).toBe("low");
+    expect(f?.gapType).toBe("Restricted ingredient or allergen on label");
+    expect(f?.note).toMatch(/banned or restricted substance/);
+  });
+
+  it("does not flag notices with no label wording", () => {
+    expect(flagGap("The product presents a serious risk of choking.")).toBeNull();
+  });
+
+  it("matches whole words only", () => {
+    expect(flagGap("A principal hazard")).toBeNull(); // not "inci"
+  });
+});
+
+describe("UK or overseas", () => {
+  it("marks border rejections of foreign goods with no UK company as overseas", () => {
+    expect(guessUkBased("Pakistan", ["import-rejected-at-border", "destruction-of-the-product"], []).ukBased).toBe("To check");
+    expect(guessUkBased("Pakistan", ["import-rejected-at-border"], []).ukBased).toBe("No");
+  });
+
+  it("leaves UK-made products and named companies to check", () => {
+    expect(guessUkBased("United Kingdom", ["recall-of-product-from-end-users"], []).ukBased).toBe("To check");
+    expect(guessUkBased("Ghana", ["import-rejected-at-border"], ["R&R Luxury Ltd"]).ukBased).toBe("To check");
+  });
+});
+
+describe("Companies House", () => {
+  const items = [
+    { title: "AW AROMATICS LIMITED", company_number: "01", company_status: "active", company_type: "ltd" },
+    { title: "AW ARCHITECTS LTD", company_number: "02", company_status: "dissolved", company_type: "ltd" },
+  ];
+
+  it("picks the closest name", () => {
+    expect(bestCompanyMatch("AW Aromatics Limited", items)?.company_number).toBe("01");
+    expect(bestCompanyMatch("Something Else Entirely", items)).toBeNull();
+  });
+
+  it("maps legal form to the PECR basis", () => {
+    expect(legalFormOf("ltd")).toBe("Ltd");
+    expect(legalFormOf("llp")).toBe("LLP");
+    expect(consentBasisFor("Ltd")).toBe("Ltd or LLP: B2B email with opt-out");
+    // No Companies House match may mean a sole trader: consent first.
+    expect(consentBasisFor(null)).toBe("Unknown");
+  });
+});
+
+describe("business emails", () => {
+  it("keeps the site's own addresses, generic inboxes first", () => {
+    const html = `<a href="mailto:jane@roseandco.co.uk">Jane</a> hello@roseandco.co.uk owner@gmail.com logo@2x.png noreply@roseandco.co.uk`;
+    expect(businessEmails(html, "https://www.roseandco.co.uk/contact")).toEqual([
+      "hello@roseandco.co.uk",
+      "jane@roseandco.co.uk",
+    ]);
+  });
+});
+
+describe("suppression and export", () => {
+  it("never exports a test opt-out", () => {
+    const leads = [lead(), lead({ brand: "Other Brand", email: "hi@other.co.uk", website: null, company_number: null })];
+    const { csv, included, skipped } = pipelineCsv(leads, [{ email: "HELLO@roseandco.co.uk" }]);
+    expect(skipped).toBe(1);
+    expect(included.map((l) => l.brand)).toEqual(["Other Brand"]);
+    expect(csv).not.toContain("roseandco");
+  });
+
+  it("suppresses by domain, company number, brand and stage", () => {
+    expect(isSuppressed(lead(), [{ domain: "roseandco.co.uk" }])).toBe(true);
+    expect(isSuppressed(lead(), [{ company_number: "12345678" }])).toBe(true);
+    expect(isSuppressed(lead(), [{ brand: "ROSE & CO LTD" }])).toBe(true);
+    expect(isSuppressed(lead({ stage: "Do not contact" }), [])).toBe(true);
+    expect(isSuppressed(lead(), [{ email: "someone@else.com" }])).toBe(false);
+  });
+
+  it("writes the Pipeline columns in order and defuses formulas", () => {
+    const { csv } = pipelineCsv([lead({ notes: '=HYPERLINK("x")', brand: "A, B" })], []);
+    const [header, row] = csv.trim().split("\r\n");
+    expect(header.split(",")[0]).toBe("Brand / company");
+    expect(header.split(",").at(-1)).toBe("Source");
+    expect(row.startsWith('"A, B",3 Contact found,Email')).toBe(true);
+    expect(row).toContain(`"'=HYPERLINK(""x"")"`);
+  });
+});
+
+describe("weekly source report", () => {
+  it("counts conversion and flags weak sources", () => {
+    const rows = [
+      ...Array.from({ length: 5 }, () => ({ source: "OPSS notice", stage: "4 Contacted" })),
+      { source: "Companies House", stage: "6 Call booked" },
+      { source: "Companies House", stage: "4 Contacted" },
+    ];
+    const r = sourceReport(rows);
+    const opss = r.find((x) => x.source === "OPSS notice")!;
+    expect(opss.contacted).toBe(5);
+    expect(opss.replied).toBe(0);
+    expect(opss.weak).toBe(true);
+    const ch = r.find((x) => x.source === "Companies House")!;
+    expect(ch.replyRate).toBe(0.5);
+    expect(ch.callBooked).toBe(1);
+    expect(ch.weak).toBe(false);
+  });
+});
