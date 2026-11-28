@@ -71,16 +71,10 @@ async function getJson(url: string, init: RequestInit = {}, timeoutMs = 15_000):
 // ---------------------------------------------------------------------------
 
 async function fetchNotices(db: Db, limit: number) {
-  const { data: latest } = await db
-    .from("lead_notices")
-    .select("published_at")
-    .order("published_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  // First run: the last 12 months. After that, a 14-day overlap catches late edits.
-  const from = latest?.published_at
-    ? new Date(new Date(latest.published_at).getTime() - 14 * DAY)
-    : new Date(Date.now() - 365 * DAY);
+  // Always the last 12 months (about 45 cosmetics notices a year), skipping
+  // the ones already stored, so a run that stops at its limit is picked up
+  // by the next one.
+  const from = new Date(Date.now() - 365 * DAY);
 
   const links: { link: string; title: string; public_timestamp: string }[] = [];
   for (let start = 0; start < 1000; start += 100) {
