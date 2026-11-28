@@ -69,7 +69,7 @@ const PilotForm = () => {
       <div role="status" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
         <p style={{ margin: "0", fontSize: "21px", fontWeight: "600" }}>Thanks, we have your details.</p>
         <p style={{ margin: "0", fontSize: "16px", color: "#4A5A56" }}>
-          We will email you to pick a time for a 30-minute chat.
+          We will email you to pick a time for a 15-minute chat.
         </p>
       </div>
     );
@@ -105,7 +105,7 @@ const PilotForm = () => {
         disabled={submitting}
         style={{ background: "#0F6B5C", color: "#FFFFFF", border: "0", borderRadius: "10px", minHeight: "52px", fontSize: "17px", fontWeight: "600", fontFamily: "inherit", cursor: submitting ? "wait" : "pointer", opacity: submitting ? 0.8 : 1 }}
       >
-        {submitting ? "Sending…" : "Book a 30-minute slot"}
+        {submitting ? "Sending…" : "Book a 15-minute slot"}
       </button>
       {state === "error" && (
         <p role="alert" style={errorStyle}>Something went wrong. Please try again in a moment.</p>
@@ -149,7 +149,7 @@ const LandingPage = () => {
         <p style={{ margin: "0 0 32px", fontSize: "20px", color: "#4A5A56", maxWidth: "560px" }}>Check a label you already have, or start a new one, against UK and EU cosmetics rules. Label checks and label generation are live. Product Information Files come next.</p>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
         <Link to="/scan" style={{ background: "#0F6B5C", color: "#FFFFFF", textDecoration: "none", fontWeight: "600", padding: "0 24px", minHeight: "52px", borderRadius: "10px", display: "inline-flex", alignItems: "center", boxSizing: "border-box" }}>Scan my label</Link>
-        <a href="#pilot" style={{ background: "#FFFFFF", color: "#0F6B5C", textDecoration: "none", fontWeight: "600", padding: "0 24px", minHeight: "52px", borderRadius: "10px", border: "1.5px solid #0F6B5C", display: "inline-flex", alignItems: "center", boxSizing: "border-box" }}>Book a 30-minute slot</a>
+        <a href="#pilot" style={{ background: "#FFFFFF", color: "#0F6B5C", textDecoration: "none", fontWeight: "600", padding: "0 24px", minHeight: "52px", borderRadius: "10px", border: "1.5px solid #0F6B5C", display: "inline-flex", alignItems: "center", boxSizing: "border-box" }}>Book a 15-minute slot</a>
         </div>
         </div>
         <div style={{ flex: "1 1 460px", minWidth: "0", background: "#F3F7F6", border: "1px solid #D9E2DF", borderRadius: "20px", padding: "28px", boxSizing: "border-box" }}>
@@ -259,7 +259,7 @@ const LandingPage = () => {
         <p style={{ margin: "0", fontSize: "44px", fontWeight: "700", letterSpacing: "-0.03em", color: "#0F6B5C", lineHeight: "1" }}>03</p>
         <h3 style={{ margin: "0", fontSize: "24px", fontWeight: "600" }}>Pilot</h3>
         <p style={{ margin: "0", fontSize: "16px", color: "#4A5A56" }}>Join three brands testing Labelring for free, with onboarding and a label audit.</p>
-        <a href="#pilot" style={{ color: "#0F6B5C", fontWeight: "600", textDecoration: "none", marginTop: "auto", minHeight: "44px", display: "inline-flex", alignItems: "center" }}>Book a 30-minute slot &rarr;</a>
+        <a href="#pilot" style={{ color: "#0F6B5C", fontWeight: "600", textDecoration: "none", marginTop: "auto", minHeight: "44px", display: "inline-flex", alignItems: "center" }}>Book a 15-minute slot &rarr;</a>
         </div>
         </div>
         </div>
@@ -387,7 +387,7 @@ const LandingPage = () => {
         <p style={{ margin: "0 0 32px", fontSize: "19px", color: "#4A5A56", maxWidth: "520px" }}>We are looking for three UK cosmetics brands to try Labelring. It is free for now. You get onboarding support and an audit of your existing labels. In return, we ask for honest feedback.</p>
         <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
         <div style={{ display: "flex", gap: "16px", alignItems: "center" }}><p style={{ margin: "0", flex: "0 0 auto", width: "40px", height: "40px", borderRadius: "999px", background: "#E3F1EE", color: "#0A4D42", fontWeight: "700", display: "flex", alignItems: "center", justifyContent: "center" }}>1</p><p style={{ margin: "0", fontSize: "17px", fontWeight: "500" }}>Your details</p></div>
-        <div style={{ display: "flex", gap: "16px", alignItems: "center" }}><p style={{ margin: "0", flex: "0 0 auto", width: "40px", height: "40px", borderRadius: "999px", background: "#E3F1EE", color: "#0A4D42", fontWeight: "700", display: "flex", alignItems: "center", justifyContent: "center" }}>2</p><p style={{ margin: "0", fontSize: "17px", fontWeight: "500" }}>Pick a time for a 30-minute chat</p></div>
+        <div style={{ display: "flex", gap: "16px", alignItems: "center" }}><p style={{ margin: "0", flex: "0 0 auto", width: "40px", height: "40px", borderRadius: "999px", background: "#E3F1EE", color: "#0A4D42", fontWeight: "700", display: "flex", alignItems: "center", justifyContent: "center" }}>2</p><p style={{ margin: "0", fontSize: "17px", fontWeight: "500" }}>Pick a time for a 15-minute chat</p></div>
         <div style={{ display: "flex", gap: "16px", alignItems: "center" }}><p style={{ margin: "0", flex: "0 0 auto", width: "40px", height: "40px", borderRadius: "999px", background: "#E3F1EE", color: "#0A4D42", fontWeight: "700", display: "flex", alignItems: "center", justifyContent: "center" }}>3</p><p style={{ margin: "0", fontSize: "17px", fontWeight: "500" }}>Confirmation by email</p></div>
         </div>
         </div>

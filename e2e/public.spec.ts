@@ -41,7 +41,7 @@ test("pilot form asks for the product category and checks the email", async ({ p
   await page.getByLabel("Work email").fill("not-an-email");
   await page.getByLabel("Brand or company").fill("Test Ltd");
   // Nothing is submitted: the email is invalid.
-  await page.getByRole("button", { name: "Book a 30-minute slot" }).click();
+  await page.getByRole("button", { name: "Book a 15-minute slot" }).click();
   await expect(page.getByText("Please enter a valid email")).toBeVisible();
 });
 

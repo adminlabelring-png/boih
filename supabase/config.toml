@@ -15,3 +15,8 @@ verify_jwt = true
 
 [functions.send-brand-alerts]
 verify_jwt = true
+
+# Called by pg_cron (x-cron-secret checked against the vault) and by admins
+# (JWT checked in the function), so the gateway doesn't require a JWT.
+[functions.lead-mining]
+verify_jwt = false
