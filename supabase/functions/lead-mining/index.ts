@@ -23,6 +23,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { serviceClient } from "../_shared/quota.ts";
 import {
   bestCompanyMatch,
+  trustCompanyMatch,
   businessEmails,
   COSMETICS_NAME_WORDS,
   COSMETICS_SIC_CODES,
@@ -164,13 +165,32 @@ const officeText = (a?: Record<string, string>) =>
     ? [a.address_line_1, a.address_line_2, a.locality, a.region, a.postal_code, a.country].filter(Boolean).join(", ")
     : null;
 
-async function findCompany(names: string[], key: string): Promise<{ item: ChSearchItem; profile: ChProfile } | null> {
-  for (const name of names.filter(Boolean)) {
+type CompanyMatch = { item: ChSearchItem; profile: ChProfile; via: "named" | "brand" };
+
+/**
+ * Looks up company names named in a notice first, then brand names. A brand
+ * match only counts when the company is in beauty (see trustCompanyMatch);
+ * the rejected ones come back in `rejected` for the note.
+ */
+async function findCompany(
+  named: string[],
+  brands: string[],
+  key: string,
+): Promise<{ match: CompanyMatch | null; rejected: string[] }> {
+  const rejected: string[] = [];
+  const tries: [string, "named" | "brand"][] = [
+    ...named.filter(Boolean).map((n): [string, "named"] => [n, "named"]),
+    ...brands.filter(Boolean).map((n): [string, "brand"] => [n, "brand"]),
+  ];
+  for (const [name, via] of tries) {
     const res = await chGet(`/search/companies?q=${encodeURIComponent(name)}&items_per_page=20`, key);
     const item = bestCompanyMatch(name, res.items ?? []);
-    if (item) return { item, profile: await chGet(`/company/${item.company_number}`, key) };
+    if (!item) continue;
+    const profile: ChProfile = await chGet(`/company/${item.company_number}`, key);
+    if (trustCompanyMatch(via, profile.sic_codes)) return { match: { item, profile, via }, rejected };
+    rejected.push(`${profile.company_name} (business codes ${(profile.sic_codes ?? []).join(", ") || "none"})`);
   }
-  return null;
+  return { match: null, rejected };
 }
 
 async function matchCompanies(db: Db, limit: number) {
@@ -188,7 +208,8 @@ async function matchCompanies(db: Db, limit: number) {
   let matched = 0;
   let overseas = 0;
   for (const n of notices ?? []) {
-    const found = await findCompany([...(n.company_names ?? []), n.brand ?? ""], key);
+    const { match: found, rejected } = await findCompany(n.company_names ?? [], [n.brand ?? ""], key);
+    const unrelated = rejected.length ? ` Same-name companies not in beauty, so left out: ${rejected.join("; ")}.` : "";
     const ukMade = /united kingdom|\buk\b|england|scotland|wales|britain/i.test(n.country_of_origin ?? "");
     if (found) {
       matched++;
@@ -202,7 +223,9 @@ async function matchCompanies(db: Db, limit: number) {
         sic_codes: p.sic_codes ?? null,
         registered_office: officeText(p.registered_office_address),
         uk_based: p.company_status === "active" ? "Yes" : "To check",
-        ch_note: `Matched "${found.item.title}" (${p.company_status ?? "status unknown"}).`,
+        ch_note: `Matched "${found.item.title}" (${p.company_status ?? "status unknown"}), ${
+          found.via === "named" ? "named in the notice" : `in beauty (${(p.sic_codes ?? []).join(", ")})`
+        }.`,
         ch_checked_at: new Date().toISOString(),
       }).eq("id", n.id);
     } else {
@@ -212,9 +235,9 @@ async function matchCompanies(db: Db, limit: number) {
       if (abroad) overseas++;
       await db.from("lead_notices").update({
         ch_checked_at: new Date().toISOString(),
-        ch_note: abroad
+        ch_note: (abroad
           ? `No UK company found; made in ${n.country_of_origin}.`
-          : "No UK company or LLP found: may be a sole trader (consent needed before email).",
+          : "No UK company or LLP found: may be a sole trader (consent needed before email).") + unrelated,
         ...(abroad ? { uk_based: "No", review_status: "not_a_fit" } : {}),
       }).eq("id", n.id).eq("review_status", "pending");
     }
@@ -230,7 +253,8 @@ async function matchCompanies(db: Db, limit: number) {
   let leadsMatched = 0;
   for (const l of leads ?? []) {
     const plain = l.brand.replace(/\s*\(.*\)\s*$/, "");
-    const found = await findCompany([l.company_name ?? "", plain], key);
+    // A lead's names are brand names: only a beauty company counts.
+    const { match: found } = await findCompany([], [l.company_name ?? "", plain], key);
     const update: Record<string, unknown> = { ch_checked_at: new Date().toISOString() };
     if (found) {
       leadsMatched++;

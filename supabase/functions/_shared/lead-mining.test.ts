@@ -13,6 +13,7 @@ import {
   pipelineCsv,
   productFromTitle,
   sourceReport,
+  trustCompanyMatch,
   type PipelineLead,
 } from "./lead-mining";
 
@@ -138,6 +139,15 @@ describe("Companies House", () => {
   it("picks the closest name", () => {
     expect(bestCompanyMatch("AW Aromatics Limited", items)?.company_number).toBe("01");
     expect(bestCompanyMatch("Something Else Entirely", items)).toBeNull();
+  });
+
+  it("trusts a named company, but a brand-name match only if it is in beauty", () => {
+    expect(trustCompanyMatch("named", ["56101"])).toBe(true);
+    // "Bajaj" (Indian hair oil) vs an unrelated UK Bajaj Limited.
+    expect(trustCompanyMatch("brand", ["70229"])).toBe(false);
+    expect(trustCompanyMatch("brand", null)).toBe(false);
+    expect(trustCompanyMatch("brand", ["47910", "20420"])).toBe(true);
+    expect(trustCompanyMatch("brand", ["96020"])).toBe(true);
   });
 
   it("maps legal form to the PECR basis", () => {

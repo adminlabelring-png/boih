@@ -206,6 +206,22 @@ export function guessUkBased(
 // ---------------------------------------------------------------------------
 
 export const COSMETICS_SIC_CODES = ["20420", "46450", "47750"];
+
+/**
+ * Business codes that show a company is in beauty: making cosmetics
+ * (20420), wholesaling them (46450), beauty retail (47750) or beauty
+ * treatments (96020).
+ */
+export const BEAUTY_SIC_CODES = [...COSMETICS_SIC_CODES, "96020"];
+
+/**
+ * Whether a Companies House match can be trusted. A company named in the
+ * notice itself is trusted. A match on the brand name alone is not, unless
+ * the company is in beauty: brand names such as "Simple" or "Bajaj" match
+ * unrelated UK companies.
+ */
+export const trustCompanyMatch = (via: "named" | "brand", sicCodes: string[] | null | undefined): boolean =>
+  via === "named" || (sicCodes ?? []).some((c) => BEAUTY_SIC_CODES.includes(c));
 export const COSMETICS_NAME_WORDS = ["beauty", "skincare", "skin care", "cosmetics", "cosmetic"];
 
 const NAME_NOISE = /\b(limited|ltd|llp|plc|the|and|&|co|company|uk|group|holdings)\b/g;
