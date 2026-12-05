@@ -184,11 +184,22 @@ const UK_RE = /\b(united kingdom|uk|great britain|gb|england|scotland|wales|nort
  * Companies House is checked. Border rejections of goods made abroad, with no
  * UK company named, are overseas sellers: the Playbook marks those Not a fit.
  */
+/** The country of origin, or null when the notice says "Unknown" or gives none. */
+export const knownCountry = (country: string | null | undefined): string | null =>
+  country && !/^\s*(unknown|not known|n\/?a|-)\s*$/i.test(country) ? country.trim() : null;
+
+/** Made abroad: a known country of origin that isn't the UK. */
+export const madeAbroad = (country: string | null | undefined): boolean => {
+  const c = knownCountry(country);
+  return !!c && !UK_RE.test(c);
+};
+
 export function guessUkBased(
-  country: string | null,
+  rawCountry: string | null,
   measureTypes: string[],
   companyNames: string[],
 ): { ukBased: UkBased; reason: string } {
+  const country = knownCountry(rawCountry);
   const borderOnly = measureTypes.length > 0 && measureTypes.every((m) => /border|import-rejected/.test(m));
   const ukCountry = country ? UK_RE.test(country) : false;
   if (!ukCountry && country && borderOnly && companyNames.length === 0) {
