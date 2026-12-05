@@ -8,6 +8,7 @@ import {
   guessUkBased,
   isSuppressed,
   legalFormOf,
+  madeAbroad,
   noticeRefFromTitle,
   parseNotice,
   pipelineCsv,
@@ -122,6 +123,14 @@ describe("UK or overseas", () => {
   it("marks border rejections of foreign goods with no UK company as overseas", () => {
     expect(guessUkBased("Pakistan", ["import-rejected-at-border", "destruction-of-the-product"], []).ukBased).toBe("To check");
     expect(guessUkBased("Pakistan", ["import-rejected-at-border"], []).ukBased).toBe("No");
+  });
+
+  it("treats an Unknown origin as not given, not as abroad", () => {
+    expect(guessUkBased("Unknown", ["import-rejected-at-border"], []).ukBased).toBe("To check");
+    expect(madeAbroad("Unknown")).toBe(false);
+    expect(madeAbroad(null)).toBe(false);
+    expect(madeAbroad("United Kingdom")).toBe(false);
+    expect(madeAbroad("India")).toBe(true);
   });
 
   it("leaves UK-made products and named companies to check", () => {

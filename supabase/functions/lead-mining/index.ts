@@ -30,6 +30,7 @@ import {
   consentBasisFor,
   flagGap,
   guessUkBased,
+  madeAbroad,
   isSuppressed,
   legalFormOf,
   nameSimilarity,
@@ -150,6 +151,16 @@ const NO_KEY = {
 const chGet = (path: string, key: string) =>
   getJson(`${CH}${path}`, { headers: { Authorization: `Basic ${btoa(`${key}:`)}` } });
 
+// Companies House advanced search answers 404 when nothing matches.
+const chSearch = async (path: string, key: string) => {
+  try {
+    return await chGet(path, key);
+  } catch (e) {
+    if (e instanceof Error && / answered 404$/.test(e.message)) return { items: [] };
+    throw e;
+  }
+};
+
 interface ChProfile {
   company_number: string;
   company_name: string;
@@ -210,7 +221,6 @@ async function matchCompanies(db: Db, limit: number) {
   for (const n of notices ?? []) {
     const { match: found, rejected } = await findCompany(n.company_names ?? [], [n.brand ?? ""], key);
     const unrelated = rejected.length ? ` Same-name companies not in beauty, so left out: ${rejected.join("; ")}.` : "";
-    const ukMade = /united kingdom|\buk\b|england|scotland|wales|britain/i.test(n.country_of_origin ?? "");
     if (found) {
       matched++;
       const p = found.profile;
@@ -231,7 +241,7 @@ async function matchCompanies(db: Db, limit: number) {
     } else {
       // No company or LLP: an overseas seller, or a UK sole trader. Only
       // goods made abroad are marked Not a fit; the rest stay for a person.
-      const abroad = !ukMade && !!n.country_of_origin && (n.company_names ?? []).length === 0;
+      const abroad = madeAbroad(n.country_of_origin) && (n.company_names ?? []).length === 0;
       if (abroad) overseas++;
       await db.from("lead_notices").update({
         ch_checked_at: new Date().toISOString(),
@@ -298,10 +308,10 @@ async function watchIncorporations(db: Db, days: number) {
   const found = new Map<string, { item: any; matchedOn: string }>();
   const base = `/advanced-search/companies?incorporated_from=${from}&incorporated_to=${to}&company_status=active&size=500`;
 
-  const bySic = await chGet(`${base}&sic_codes=${COSMETICS_SIC_CODES.join(",")}`, key);
+  const bySic = await chSearch(`${base}&sic_codes=${COSMETICS_SIC_CODES.join(",")}`, key);
   for (const item of bySic.items ?? []) found.set(item.company_number, { item, matchedOn: `SIC ${(item.sic_codes ?? []).join(", ")}` });
   for (const word of COSMETICS_NAME_WORDS) {
-    const byName = await chGet(`${base}&company_name_includes=${encodeURIComponent(word)}`, key);
+    const byName = await chSearch(`${base}&company_name_includes=${encodeURIComponent(word)}`, key);
     for (const item of byName.items ?? []) {
       if (!found.has(item.company_number)) found.set(item.company_number, { item, matchedOn: `name has "${word}"` });
     }
