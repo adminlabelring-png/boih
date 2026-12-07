@@ -10,7 +10,7 @@
 //   fetch           new OPSS cosmetics notices from GOV.UK, flagged for label gaps
 //   match           check notice brands and leads on Companies House
 //   incorporations  newly incorporated cosmetics companies
-//   websites        company websites found with Brave Search
+//   websites        company websites found with a web search (Tavily, or Brave)
 //   contacts        business emails from the websites of leads (companies and LLPs only)
 //   today           Today's list: the best 10-20 leads with a draft email
 //   decide          a person approves or skips a lead on Today's list (nothing is sent)
@@ -23,7 +23,8 @@
 // Settings (Edge Function secrets):
 //   COMPANIES_HOUSE_API_KEY  free key from developer.company-information.service.gov.uk.
 //                            Without it the Companies House steps are skipped.
-//   BRAVE_SEARCH_API_KEY     key from brave.com/search/api. Without it websites aren't looked up.
+//   TAVILY_API_KEY           key from tavily.com (free plan). Without it (or BRAVE_SEARCH_API_KEY)
+//                            websites aren't looked up.
 //   ODOO_URL, ODOO_DB, ODOO_USERNAME, ODOO_API_KEY  (shared with sync-odoo-lead)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -54,6 +55,7 @@ import {
   sourceReport,
   type ChSearchItem,
   type PipelineLead,
+  type SearchResult,
   type SuppressionEntry,
 } from "../_shared/lead-mining.ts";
 
@@ -413,18 +415,53 @@ function siteUrl(website: string): URL | null {
   }
 }
 
+const tavilyKey = () => Deno.env.get("TAVILY_API_KEY")?.trim() || null;
 const braveKey = () => Deno.env.get("BRAVE_SEARCH_API_KEY")?.trim() || null;
+const searchConfigured = () => !!(tavilyKey() || braveKey());
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Sites that are never a company's own website, left out of Tavily results.
+const SKIP_DOMAINS = [
+  "find-and-update.company-information.service.gov.uk", "gov.uk", "opencorporates.com", "endole.co.uk",
+  "companycheck.co.uk", "bizdb.co.uk", "companiesintheuk.co.uk", "yell.com", "linkedin.com", "facebook.com",
+  "instagram.com", "tiktok.com", "amazon.co.uk", "ebay.co.uk", "etsy.com", "trustpilot.com",
+];
+
 /**
- * Finds each lead's own website with Brave Search: "<company name>" in the
+ * Web search for a company's website: Tavily when TAVILY_API_KEY is set,
+ * otherwise Brave Search. Returns the result URLs and titles.
+ */
+async function webSearch(query: string): Promise<{ results: SearchResult[]; engine: string }> {
+  const tavily = tavilyKey();
+  if (tavily) {
+    const res = await getJson("https://api.tavily.com/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${tavily}` },
+      body: JSON.stringify({
+        query,
+        search_depth: "basic",
+        max_results: 10,
+        country: "united kingdom",
+        exclude_domains: SKIP_DOMAINS,
+      }),
+    });
+    return { results: (res.results ?? []).map((r: any) => ({ url: r.url, title: r.title })), engine: "Tavily" };
+  }
+  const res = await getJson(
+    `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&country=gb&count=10`,
+    { headers: { Accept: "application/json", "X-Subscription-Token": braveKey()! } },
+  );
+  return { results: (res.web?.results ?? []).map((r: any) => ({ url: r.url, title: r.title })), engine: "Brave Search" };
+}
+
+/**
+ * Finds each lead's own website: a web search for "<company name>" in the
  * UK, keeping a result whose domain spells the company name. Directories and
- * social sites are ignored. The free Brave plan allows 1 search a second.
+ * social sites are ignored. About one search a second.
  */
 async function findWebsites(db: Db, limit: number) {
-  const key = braveKey();
-  if (!key) {
-    return { skipped: true, reason: "Brave Search key not set yet: add BRAVE_SEARCH_API_KEY as an Edge Function secret in Supabase." };
+  if (!searchConfigured()) {
+    return { skipped: true, reason: "Search key not set yet: add TAVILY_API_KEY as an Edge Function secret in Supabase." };
   }
   const { data: leads } = await db
     .from("pipeline_leads")
@@ -439,17 +476,13 @@ async function findWebsites(db: Db, limit: number) {
   for (const [i, l] of (leads ?? []).entries()) {
     if (i > 0) await sleep(1100);
     const name = l.company_name || l.brand.replace(/\s*\(.*\)\s*$/, "");
-    const query = `"${name.replace(/\s+(limited|ltd\.?|llp|plc)\s*$/i, "")}"`;
-    const res = await getJson(
-      `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&country=gb&count=10`,
-      { headers: { Accept: "application/json", "X-Subscription-Token": key } },
-    );
-    const results = (res.web?.results ?? []).map((r: any) => ({ url: r.url, title: r.title }));
+    const query = `"${name.replace(/\s+(limited|ltd\.?|llp|plc)\s*$/i, "")}" UK`;
+    const { results, engine } = await webSearch(query);
     const website = pickCompanyWebsite(name, results);
     if (website) found++;
     await db.from("pipeline_leads").update({
       website_checked_at: new Date().toISOString(),
-      ...(website ? { website, website_source: `Brave Search for ${query}` } : {}),
+      ...(website ? { website, website_source: `${engine} for ${query}` } : {}),
     }).eq("id", l.id);
   }
   return { checked: leads?.length ?? 0, found };
@@ -805,7 +838,7 @@ async function status(db: Db) {
   };
   return {
     companiesHouseKey: !!chKey(),
-    braveKey: !!braveKey(),
+    searchKey: searchConfigured(),
     odoo: odooConfigured(),
     todayWaiting: await count("pipeline_leads", "outreach_status", "proposed"),
     notices: await count("lead_notices"),

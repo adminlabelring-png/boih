@@ -20,7 +20,7 @@ const STAGES = [
 
 interface Status {
   companiesHouseKey: boolean;
-  braveKey: boolean;
+  searchKey: boolean;
   odoo: boolean;
   todayWaiting: number;
   notices: number;
@@ -300,9 +300,9 @@ const LeadMiningPanel = () => {
             <Badge variant="outline">{status.newCompanies} new companies</Badge>
             <Badge variant="outline">{status.suppressed} suppressed</Badge>
             <Badge variant="outline">{approvedCount} approved, waiting for sending</Badge>
-            {!status.braveKey && (
+            {!status.searchKey && (
               <Badge variant="outline" className="bg-risk-medium-bg text-risk-medium">
-                Brave Search key not set: websites aren't looked up
+                Tavily key not set: websites aren't looked up
               </Badge>
             )}
             {!status.odoo && (
@@ -319,7 +319,7 @@ const LeadMiningPanel = () => {
           <Button size="sm" disabled={!!busy} onClick={fetchAll}>{busy === "fetch" ? "Fetching…" : "Fetch OPSS notices"}</Button>
           <Button size="sm" variant="outline" disabled={!!busy || !status?.companiesHouseKey} onClick={() => simple("match", "Companies House")}>Match on Companies House</Button>
           <Button size="sm" variant="outline" disabled={!!busy || !status?.companiesHouseKey} onClick={() => simple("incorporations", "New companies")}>Find new companies</Button>
-          <Button size="sm" variant="outline" disabled={!!busy || !status?.braveKey} onClick={() => simple("websites", "Websites")}>Find websites</Button>
+          <Button size="sm" variant="outline" disabled={!!busy || !status?.searchKey} onClick={() => simple("websites", "Websites")}>Find websites</Button>
           <Button size="sm" variant="outline" disabled={!!busy} onClick={() => simple("contacts", "Contacts")}>Find contacts</Button>
           <Button size="sm" variant="outline" disabled={!!busy} onClick={() => simple("today", "Today's list")}>Build today's list</Button>
           <Button size="sm" variant="outline" disabled={!!busy || !status?.odoo} onClick={syncOdoo}>{busy === "odoo" ? "Syncing…" : "Sync with Odoo"}</Button>
@@ -448,7 +448,7 @@ const LeadMiningPanel = () => {
         <div>
           <h3 className="font-semibold">Pipeline ({leads.length})</h3>
           <p className="text-sm text-muted-foreground">
-            Websites are found with Brave Search (or add one yourself); "Find contacts" then looks for a business email on it,
+            Websites are found with a web search (or add one yourself); "Find contacts" then looks for a business email on it,
             for companies and LLPs only. Leads go to Odoo from Qualified onwards. Moving a lead to Do not contact suppresses it.
           </p>
         </div>
