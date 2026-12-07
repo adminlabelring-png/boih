@@ -72,7 +72,7 @@ const { rows, invoke, query } = vi.hoisted(() => {
 
 const invoke = vi.fn(async (_name: string, { body }: { body: { action: string } }) => {
   if (body.action === "status") {
-    return { data: { companiesHouseKey: false, braveKey: false, odoo: true, todayWaiting: 1, notices: 1, pendingReview: 1, leads: 1, newCompanies: 0, suppressed: 0 }, error: null };
+    return { data: { companiesHouseKey: false, searchKey: false, odoo: true, todayWaiting: 1, notices: 1, pendingReview: 1, leads: 1, newCompanies: 0, suppressed: 0 }, error: null };
   }
   return { data: { decision: "confirmed", leadId: "l2" }, error: null };
 });
@@ -116,7 +116,7 @@ describe("LeadMiningPanel", () => {
     render(<LeadMiningPanel />);
     expect(await screen.findByDisplayValue("Free label check for Dr Candyfloss?")).toBeInTheDocument();
     expect(screen.getByText("Makes cosmetics")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Find websites" })).toBeDisabled(); // no Brave key
+    expect(screen.getByRole("button", { name: "Find websites" })).toBeDisabled(); // no search key
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("lead-mining", {
