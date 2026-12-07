@@ -10,7 +10,12 @@
 //   fetch           new OPSS cosmetics notices from GOV.UK, flagged for label gaps
 //   match           check notice brands and leads on Companies House
 //   incorporations  newly incorporated cosmetics companies
-//   contacts        business emails from the websites of leads
+//   websites        company websites found with Brave Search
+//   contacts        business emails from the websites of leads (companies and LLPs only)
+//   today           Today's list: the best 10-20 leads with a draft email
+//   decide          a person approves or skips a lead on Today's list (nothing is sent)
+//   odoo_push       qualified leads (stage 2 or later) to Odoo CRM
+//   odoo_pull       opt-outs from Odoo back to the suppression list
 //   review          a person confirms or rejects a flagged notice
 //   export          CSV in the Pipeline tab's column order, suppression applied
 //   report          leads by source and stage, saved for the week
@@ -18,8 +23,11 @@
 // Settings (Edge Function secrets):
 //   COMPANIES_HOUSE_API_KEY  free key from developer.company-information.service.gov.uk.
 //                            Without it the Companies House steps are skipped.
+//   BRAVE_SEARCH_API_KEY     key from brave.com/search/api. Without it websites aren't looked up.
+//   ODOO_URL, ODOO_DB, ODOO_USERNAME, ODOO_API_KEY  (shared with sync-odoo-lead)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { odooCall, odooConfigured, odooConnect, tagId } from "./odoo.ts";
 import { serviceClient } from "../_shared/quota.ts";
 import {
   bestCompanyMatch,
@@ -32,6 +40,12 @@ import {
   guessUkBased,
   madeAbroad,
   isSuppressed,
+  firstEmailDraft,
+  isEmailable,
+  isServiceBusiness,
+  pickCompanyWebsite,
+  scoreLead,
+  BEAUTY_SIC_CODES,
   legalFormOf,
   nameSimilarity,
   normaliseName,
@@ -231,11 +245,16 @@ async function matchCompanies(db: Db, limit: number) {
         company_type: p.type ?? null,
         legal_form: legalFormOf(p.type),
         sic_codes: p.sic_codes ?? null,
+        company_in_beauty: (p.sic_codes ?? []).some((c) => BEAUTY_SIC_CODES.includes(c)),
         registered_office: officeText(p.registered_office_address),
         uk_based: p.company_status === "active" ? "Yes" : "To check",
         ch_note: `Matched "${found.item.title}" (${p.company_status ?? "status unknown"}), ${
           found.via === "named" ? "named in the notice" : `in beauty (${(p.sic_codes ?? []).join(", ")})`
-        }.`,
+        }.${
+          found.via === "named" && !(p.sic_codes ?? []).some((c) => BEAUTY_SIC_CODES.includes(c))
+            ? ` Not a beauty company (business codes ${(p.sic_codes ?? []).join(", ") || "none"}): an importer, so a weak lead.`
+            : ""
+        }`,
         ch_checked_at: new Date().toISOString(),
       }).eq("id", n.id);
     } else {
@@ -273,6 +292,7 @@ async function matchCompanies(db: Db, limit: number) {
         company_number: found.profile.company_number,
         company_name: found.profile.company_name,
         legal_form: form,
+        sic_codes: found.profile.sic_codes ?? null,
         consent_basis: consentBasisFor(form),
         uk_based: found.profile.company_status === "active" ? "Yes" : "To check",
       });
@@ -320,9 +340,11 @@ async function watchIncorporations(db: Db, days: number) {
   const known = await existingKeys(db);
   let added = 0;
   let duplicates = 0;
+  let services = 0;
   for (const [number, { item, matchedOn }] of found) {
     const form = legalFormOf(item.company_type);
     const office = officeText(item.registered_office_address);
+    const service = isServiceBusiness(item.company_name, item.sic_codes);
     await db.from("lead_companies").upsert({
       company_number: number,
       company_name: item.company_name,
@@ -333,8 +355,13 @@ async function watchIncorporations(db: Db, days: number) {
       sic_codes: item.sic_codes ?? null,
       registered_office: office,
       matched_on: matchedOn,
+      excluded_reason: service ? "Salon, clinic or other service business" : null,
     }, { onConflict: "company_number", ignoreDuplicates: true });
 
+    if (service) {
+      services++;
+      continue;
+    }
     if (known.numbers.has(number) || known.names.has(normaliseName(item.company_name))) {
       duplicates++;
       continue;
@@ -357,6 +384,7 @@ async function watchIncorporations(db: Db, days: number) {
       company_number: number,
       company_name: item.company_name,
       legal_form: form,
+      sic_codes: item.sic_codes ?? null,
       ch_checked_at: new Date().toISOString(),
     }).select("id").single();
     if (error) throw error;
@@ -364,7 +392,7 @@ async function watchIncorporations(db: Db, days: number) {
     known.numbers.add(number);
     added++;
   }
-  return { from, found: found.size, added, duplicates };
+  return { from, found: found.size, added, duplicates, salonsAndClinicsLeftOut: services };
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +413,53 @@ function siteUrl(website: string): URL | null {
   }
 }
 
+const braveKey = () => Deno.env.get("BRAVE_SEARCH_API_KEY")?.trim() || null;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Finds each lead's own website with Brave Search: "<company name>" in the
+ * UK, keeping a result whose domain spells the company name. Directories and
+ * social sites are ignored. The free Brave plan allows 1 search a second.
+ */
+async function findWebsites(db: Db, limit: number) {
+  const key = braveKey();
+  if (!key) {
+    return { skipped: true, reason: "Brave Search key not set yet: add BRAVE_SEARCH_API_KEY as an Edge Function secret in Supabase." };
+  }
+  const { data: leads } = await db
+    .from("pipeline_leads")
+    .select("id, brand, company_name")
+    .is("website", null)
+    .is("website_checked_at", null)
+    .in("stage", ["1 Identified", "2 Qualified"])
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  let found = 0;
+  for (const [i, l] of (leads ?? []).entries()) {
+    if (i > 0) await sleep(1100);
+    const name = l.company_name || l.brand.replace(/\s*\(.*\)\s*$/, "");
+    const query = `"${name.replace(/\s+(limited|ltd\.?|llp|plc)\s*$/i, "")}"`;
+    const res = await getJson(
+      `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&country=gb&count=10`,
+      { headers: { Accept: "application/json", "X-Subscription-Token": key } },
+    );
+    const results = (res.web?.results ?? []).map((r: any) => ({ url: r.url, title: r.title }));
+    const website = pickCompanyWebsite(name, results);
+    if (website) found++;
+    await db.from("pipeline_leads").update({
+      website_checked_at: new Date().toISOString(),
+      ...(website ? { website, website_source: `Brave Search for ${query}` } : {}),
+    }).eq("id", l.id);
+  }
+  return { checked: leads?.length ?? 0, found };
+}
+
+/**
+ * Business emails from each lead's own website, with the page they came
+ * from. Companies and LLPs only: sole traders and unknowns need consent
+ * first (PECR), so they are skipped.
+ */
 async function findContacts(db: Db, limit: number) {
   const { data: leads } = await db
     .from("pipeline_leads")
@@ -393,6 +468,7 @@ async function findContacts(db: Db, limit: number) {
     .is("email", null)
     .is("contacts_checked_at", null)
     .in("stage", ["1 Identified", "2 Qualified"])
+    .in("legal_form", ["Ltd", "LLP", "PLC"])
     .limit(limit);
 
   let found = 0;
@@ -420,15 +496,11 @@ async function findContacts(db: Db, limit: number) {
     const update: Record<string, unknown> = { contacts_checked_at: new Date().toISOString() };
     if (email) {
       found++;
-      const basis = consentBasisFor((l.legal_form as never) ?? null);
       Object.assign(update, {
         email,
         contact_source_url: source,
-        consent_basis: basis,
+        consent_basis: consentBasisFor((l.legal_form as never) ?? null),
         stage: "3 Contact found",
-        notes: [l.notes, basis === "Unknown" ? "Not on Companies House: check it isn't a sole trader before emailing (consent needed)." : null]
-          .filter(Boolean)
-          .join(" "),
       });
     }
     await db.from("pipeline_leads").update(update).eq("id", l.id);
@@ -469,19 +541,20 @@ async function review(db: Db, body: any, reviewer: string) {
         channel: "Email",
         next_action: n.uk_based === "Yes" ? "Find a business contact" : "Confirm the UK company on Companies House",
         next_action_date: nextWeekday(3),
-        priority: n.confidence === "high" ? "A" : "B",
+        priority: n.company_number && n.company_in_beauty === false ? "C" : n.confidence === "high" ? "A" : "B",
         gap_type: n.gap_type,
         source_ref: n.ref,
         source_url: n.notice_url,
         notice_date: n.alert_date ?? (n.published_at ? n.published_at.slice(0, 10) : null),
         uk_based: n.uk_based,
-        business_type: n.company_number ? "UK brand" : null,
+        business_type: n.company_number ? (n.company_in_beauty === false ? "Importer" : "UK brand") : null,
         consent_basis: consentBasisFor(n.legal_form ?? null),
         notes: [n.flag_note, n.ch_note, n.sold_via ? `Sold via ${n.sold_via}.` : null].filter(Boolean).join(" "),
         source: "OPSS notice",
         company_number: n.company_number,
         company_name: n.company_name,
         legal_form: n.legal_form,
+        sic_codes: n.sic_codes,
         ch_checked_at: n.ch_checked_at,
       }).select("id").single();
       if (insertError) throw insertError;
@@ -496,6 +569,191 @@ async function review(db: Db, body: any, reviewer: string) {
   }).eq("id", n.id);
   if (updateError) throw updateError;
   return { decision, leadId };
+}
+
+// ---------------------------------------------------------------------------
+// Today's list: the best leads with a draft email, for Approve / Skip
+// ---------------------------------------------------------------------------
+
+const TODAY_SIZE = 15;
+
+async function buildToday(db: Db) {
+  const { count: pending } = await db
+    .from("pipeline_leads")
+    .select("id", { count: "exact", head: true })
+    .eq("outreach_status", "proposed");
+  const room = Math.max(0, TODAY_SIZE - (pending ?? 0));
+  if (room === 0) return { proposed: 0, waiting: pending };
+
+  const [{ data: leads, error }, { data: supp }] = await Promise.all([
+    db
+      .from("pipeline_leads")
+      .select("id, brand, stage, email, website, company_number, consent_basis, contact_name, source, priority, gap_type, sic_codes, business_type, created_at")
+      .is("outreach_status", null)
+      .eq("stage", "3 Contact found")
+      .not("email", "is", null)
+      .limit(1000),
+    db.from("lead_suppression").select("email, domain, company_number, brand"),
+  ]);
+  if (error) throw error;
+  const candidates = (leads ?? [])
+    .filter((l) => isEmailable(l.consent_basis) && !isSuppressed(l, (supp ?? []) as SuppressionEntry[]))
+    .map((l) => ({ l, ...scoreLead(l) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, room);
+
+  for (const { l, score, reasons } of candidates) {
+    const draft = firstEmailDraft(l.brand, l.contact_name);
+    await db.from("pipeline_leads").update({
+      outreach_status: "proposed",
+      outreach_picked_on: isoDate(new Date()),
+      outreach_score: score,
+      outreach_reasons: reasons,
+      draft_subject: draft.subject,
+      draft_body: draft.body,
+    }).eq("id", l.id);
+  }
+  return { proposed: candidates.length, waiting: (pending ?? 0) + candidates.length, eligible: (leads ?? []).length };
+}
+
+/** Approve (ready to send once sending is set up) or skip. Nothing is sent here. */
+async function decide(db: Db, body: any, reviewer: string) {
+  const decision = body.decision as "approved" | "skipped";
+  if (!["approved", "skipped"].includes(decision) || typeof body.leadId !== "string") {
+    throw new Error("Send leadId and a decision: approved or skipped.");
+  }
+  const update: Record<string, unknown> = {
+    outreach_status: decision,
+    outreach_decided_by: reviewer,
+    outreach_decided_at: new Date().toISOString(),
+  };
+  if (decision === "approved") {
+    if (typeof body.subject === "string" && body.subject.trim()) update.draft_subject = body.subject.trim().slice(0, 200);
+    if (typeof body.body === "string" && body.body.trim()) update.draft_body = body.body.trim().slice(0, 5000);
+  }
+  const { error } = await db.from("pipeline_leads").update(update).eq("id", body.leadId).eq("outreach_status", "proposed");
+  if (error) throw error;
+  return { decision };
+}
+
+// ---------------------------------------------------------------------------
+// Odoo: push qualified leads, pull opt-outs
+// ---------------------------------------------------------------------------
+
+const ODOO_STAGES = ["2 Qualified", "3 Contact found", "4 Contacted", "5 Replied", "6 Call booked", "7 Pilot", "8 Customer"];
+const NO_ODOO = { skipped: true, reason: "Odoo isn't set up for this function: the ODOO_* Edge Function secrets are missing." };
+
+async function odooPush(db: Db, limit: number) {
+  if (!odooConfigured()) return NO_ODOO;
+  const [{ data: leads, error }, { data: supp }] = await Promise.all([
+    db.from("pipeline_leads").select("*").in("stage", ODOO_STAGES).order("updated_at", { ascending: false }).limit(500),
+    db.from("lead_suppression").select("email, domain, company_number, brand"),
+  ]);
+  if (error) throw error;
+  // New, or changed since the last push (a few seconds' slack for the push itself).
+  const due = (leads ?? [])
+    .filter((l) => !l.odoo_lead_id || new Date(l.updated_at).getTime() - new Date(l.odoo_synced_at ?? 0).getTime() > 5000)
+    .filter((l) => !isSuppressed(l, (supp ?? []) as SuppressionEntry[]))
+    .slice(0, limit);
+  if (!due.length) return { pushed: 0, created: 0, updated: 0 };
+
+  const c = await odooConnect();
+  const tag = await tagId(c, "Lead mining");
+  let created = 0;
+  let updated = 0;
+  for (const l of due) {
+    const description = [
+      `Source: Lead mining (${l.source})`,
+      l.gap_type ? `Gap type: ${l.gap_type}` : null,
+      `Consent basis: ${l.consent_basis}`,
+      l.contact_source_url ? `Contact source: ${l.contact_source_url}` : null,
+      l.company_number ? `Company number: ${l.company_number}` : null,
+      l.source_url ? `Source link: ${l.source_url}` : null,
+      `Stage in Labelring: ${l.stage}`,
+      l.notes ? `Notes: ${l.notes}` : null,
+    ].filter(Boolean).join("\n");
+    const values: Record<string, unknown> = {
+      name: `Lead mining: ${l.brand}`,
+      partner_name: l.company_name || l.brand,
+      contact_name: l.contact_name || false,
+      email_from: l.email || false,
+      website: l.website || false,
+      description,
+      type: "lead",
+      tag_ids: [[4, tag]],
+    };
+
+    let id: number | null = l.odoo_lead_id;
+    if (!id) {
+      // Already in Odoo? Match on email, then on company number.
+      const domains: unknown[][] = [];
+      if (l.email) domains.push([["email_from", "=ilike", l.email]]);
+      if (l.company_number) domains.push([["description", "ilike", `Company number: ${l.company_number}`]]);
+      for (const d of domains) {
+        const ids: number[] = await odooCall(c, "crm.lead", "search", [d], { limit: 1, context: { active_test: false } });
+        if (ids.length) {
+          id = ids[0];
+          break;
+        }
+      }
+    }
+    if (id) {
+      await odooCall(c, "crm.lead", "write", [[id], values]);
+      updated++;
+    } else {
+      id = await odooCall(c, "crm.lead", "create", [values]);
+      created++;
+    }
+    await db.from("pipeline_leads").update({ odoo_lead_id: id, odoo_synced_at: new Date().toISOString() }).eq("id", l.id);
+  }
+  return { pushed: due.length, created, updated };
+}
+
+/**
+ * Opt-outs from Odoo: leads tagged "Do not contact" move to that stage here
+ * (which adds them to the suppression list), and blacklisted emails are
+ * added to the suppression list.
+ */
+async function odooPull(db: Db) {
+  if (!odooConfigured()) return NO_ODOO;
+  const c = await odooConnect();
+  const { data: linked } = await db
+    .from("pipeline_leads")
+    .select("id, odoo_lead_id, stage")
+    .not("odoo_lead_id", "is", null)
+    .neq("stage", "Do not contact");
+  let optedOut = 0;
+  const ids = (linked ?? []).map((l) => l.odoo_lead_id as number);
+  if (ids.length) {
+    const tagged: number[] = await odooCall(
+      c,
+      "crm.lead",
+      "search",
+      [[["id", "in", ids], ["tag_ids.name", "=ilike", "do not contact"]]],
+      { context: { active_test: false } },
+    );
+    for (const l of (linked ?? []).filter((x) => tagged.includes(x.odoo_lead_id as number))) {
+      await db.from("pipeline_leads").update({ stage: "Do not contact", outreach_status: null }).eq("id", l.id);
+      optedOut++;
+    }
+  }
+
+  let blacklisted = 0;
+  try {
+    const rows: { email: string }[] = await odooCall(c, "mail.blacklist", "search_read", [[["active", "=", true]]], { fields: ["email"] });
+    const { data: existing } = await db.from("lead_suppression").select("email").not("email", "is", null);
+    const have = new Set((existing ?? []).map((e) => (e.email as string).toLowerCase()));
+    const fresh = rows.map((r) => r.email?.toLowerCase().trim()).filter((e): e is string => !!e && !have.has(e));
+    if (fresh.length) {
+      await db.from("lead_suppression").insert(
+        fresh.map((email) => ({ email, reason: "opt_out", note: "Blacklisted in Odoo", added_by: "odoo" })),
+      );
+      blacklisted = fresh.length;
+    }
+  } catch (e) {
+    console.error("Odoo blacklist not readable:", e instanceof Error ? e.message : e);
+  }
+  return { optedOut, blacklisted };
 }
 
 async function exportCsv(db: Db, onlyNew: boolean) {
@@ -547,6 +805,9 @@ async function status(db: Db) {
   };
   return {
     companiesHouseKey: !!chKey(),
+    braveKey: !!braveKey(),
+    odoo: odooConfigured(),
+    todayWaiting: await count("pipeline_leads", "outreach_status", "proposed"),
     notices: await count("lead_notices"),
     pendingReview: await count("lead_notices", "review_status", "pending"),
     leads: await count("pipeline_leads"),
@@ -588,7 +849,7 @@ Deno.serve(async (req) => {
   }
   const action = String(body.action ?? "status");
   if (action === "status") return json(await status(db));
-  if (trigger === "cron" && !["fetch", "match", "incorporations", "contacts", "report"].includes(action)) {
+  if (trigger === "cron" && !["fetch", "match", "incorporations", "websites", "contacts", "odoo_pull", "odoo_push", "today", "report"].includes(action)) {
     return json({ error: "Not allowed" }, 403);
   }
 
@@ -608,8 +869,23 @@ Deno.serve(async (req) => {
       case "incorporations":
         result = await watchIncorporations(db, Math.min(Number(body.days) || 7, 60));
         break;
+      case "websites":
+        result = await findWebsites(db, Math.min(Number(body.limit) || 25, 60));
+        break;
       case "contacts":
-        result = await findContacts(db, Math.min(Number(body.limit) || 15, 30));
+        result = await findContacts(db, Math.min(Number(body.limit) || 25, 40));
+        break;
+      case "today":
+        result = await buildToday(db);
+        break;
+      case "decide":
+        result = await decide(db, body, reviewer);
+        break;
+      case "odoo_push":
+        result = await odooPush(db, Math.min(Number(body.limit) || 40, 100));
+        break;
+      case "odoo_pull":
+        result = await odooPull(db);
         break;
       case "review":
         result = await review(db, body, reviewer);

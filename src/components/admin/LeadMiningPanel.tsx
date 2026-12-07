@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { Download, ExternalLink, RefreshCw } from "lucide-react";
 
@@ -19,6 +20,9 @@ const STAGES = [
 
 interface Status {
   companiesHouseKey: boolean;
+  braveKey: boolean;
+  odoo: boolean;
+  todayWaiting: number;
   notices: number;
   pendingReview: number;
   leads: number;
@@ -61,6 +65,13 @@ interface Lead {
   next_action_date: string | null;
   source_url: string | null;
   exported_at: string | null;
+  contact_name: string | null;
+  odoo_lead_id: number | null;
+  outreach_status: "proposed" | "approved" | "skipped" | null;
+  outreach_score: number | null;
+  outreach_reasons: string[] | null;
+  draft_subject: string | null;
+  draft_body: string | null;
 }
 
 interface Suppression {
@@ -132,14 +143,19 @@ const LeadMiningPanel = () => {
   const [report, setReport] = useState<Report | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [showAllNotices, setShowAllNotices] = useState(false);
+  // Notices that only mention banned ingredients ("prohibited") are low
+  // confidence and hidden unless asked for.
+  const [showLowConfidence, setShowLowConfidence] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, { subject: string; body: string }>>({});
   const [newSupp, setNewSupp] = useState({ email: "", domain: "", brand: "" });
 
   const load = useCallback(async () => {
-    const noticeQuery = supabase
+    let noticeQuery = supabase
       .from("lead_notices" as never)
       .select("id, notice_url, ref, title, published_at, brand, product_name, country_of_origin, gap_type, matched_phrases, confidence, flag_note, uk_based, uk_reason, company_name, ch_note, review_status")
       .order("published_at", { ascending: false })
       .limit(200);
+    if (!showLowConfidence) noticeQuery = noticeQuery.neq("confidence", "low");
     const [st, n, l, s, r, rep] = await Promise.all([
       call<Status>("status").catch((e) => {
         toast.error(`Lead mining: ${e.message}`);
@@ -157,7 +173,7 @@ const LeadMiningPanel = () => {
     setSuppression((s.data ?? []) as Suppression[]);
     setRuns((r.data ?? []) as Run[]);
     setReport((rep.data ?? null) as Report | null);
-  }, [showAllNotices]);
+  }, [showAllNotices, showLowConfidence]);
 
   useEffect(() => {
     load();
@@ -212,6 +228,28 @@ const LeadMiningPanel = () => {
       return decision === "confirmed" ? `${n.brand ?? n.product_name} added to the Pipeline.` : "Saved.";
     });
 
+  const today = leads
+    .filter((l) => l.outreach_status === "proposed")
+    .sort((a, b) => (b.outreach_score ?? 0) - (a.outreach_score ?? 0));
+  const approvedCount = leads.filter((l) => l.outreach_status === "approved").length;
+
+  const draftFor = (l: Lead) => drafts[l.id] ?? { subject: l.draft_subject ?? "", body: l.draft_body ?? "" };
+
+  const decideOutreach = (l: Lead, decision: "approved" | "skipped") =>
+    run(`outreach-${l.id}`, async () => {
+      const d = draftFor(l);
+      await call("decide", { leadId: l.id, decision, subject: d.subject, body: d.body });
+      return decision === "approved" ? `${l.brand} approved. Nothing is sent until sending is set up.` : `${l.brand} skipped.`;
+    });
+
+  const syncOdoo = () =>
+    run("odoo", async () => {
+      const pull = await call<Record<string, unknown>>("odoo_pull");
+      if (pull.skipped) return String(pull.reason);
+      const push = await call<Record<string, unknown>>("odoo_push");
+      return `Odoo: ${summaryText(push)} · opt-outs: ${summaryText(pull)}`;
+    });
+
   const updateLead = async (id: string, patch: Partial<Lead>) => {
     const { error } = await supabase.from("pipeline_leads" as never).update(patch as never).eq("id", id);
     if (error) toast.error(error.message);
@@ -249,7 +287,7 @@ const LeadMiningPanel = () => {
           <div>
             <h2 className="text-base font-semibold">Lead mining</h2>
             <p className="text-sm text-muted-foreground">
-              Runs automatically every Monday morning; the source report every Friday. Nothing is sent to anyone.
+              Runs automatically every morning; the source report every Friday. Nothing is sent to anyone.
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4 mr-1.5" />Refresh</Button>
@@ -261,6 +299,15 @@ const LeadMiningPanel = () => {
             <Badge variant="outline">{status.leads} leads</Badge>
             <Badge variant="outline">{status.newCompanies} new companies</Badge>
             <Badge variant="outline">{status.suppressed} suppressed</Badge>
+            <Badge variant="outline">{approvedCount} approved, waiting for sending</Badge>
+            {!status.braveKey && (
+              <Badge variant="outline" className="bg-risk-medium-bg text-risk-medium">
+                Brave Search key not set: websites aren't looked up
+              </Badge>
+            )}
+            {!status.odoo && (
+              <Badge variant="outline" className="bg-risk-medium-bg text-risk-medium">Odoo not set up for lead mining</Badge>
+            )}
             {!status.companiesHouseKey && (
               <Badge variant="outline" className="bg-risk-medium-bg text-risk-medium">
                 Companies House key not set: matching and new companies are skipped
@@ -272,11 +319,71 @@ const LeadMiningPanel = () => {
           <Button size="sm" disabled={!!busy} onClick={fetchAll}>{busy === "fetch" ? "Fetching…" : "Fetch OPSS notices"}</Button>
           <Button size="sm" variant="outline" disabled={!!busy || !status?.companiesHouseKey} onClick={() => simple("match", "Companies House")}>Match on Companies House</Button>
           <Button size="sm" variant="outline" disabled={!!busy || !status?.companiesHouseKey} onClick={() => simple("incorporations", "New companies")}>Find new companies</Button>
+          <Button size="sm" variant="outline" disabled={!!busy || !status?.braveKey} onClick={() => simple("websites", "Websites")}>Find websites</Button>
           <Button size="sm" variant="outline" disabled={!!busy} onClick={() => simple("contacts", "Contacts")}>Find contacts</Button>
+          <Button size="sm" variant="outline" disabled={!!busy} onClick={() => simple("today", "Today's list")}>Build today's list</Button>
+          <Button size="sm" variant="outline" disabled={!!busy || !status?.odoo} onClick={syncOdoo}>{busy === "odoo" ? "Syncing…" : "Sync with Odoo"}</Button>
           <Button size="sm" variant="outline" disabled={!!busy} onClick={() => simple("report", "Report")}>Build report</Button>
           <Button size="sm" variant="outline" disabled={!!busy} onClick={() => download(true)}><Download className="h-4 w-4 mr-1.5" />New leads CSV</Button>
           <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => download(false)}>All leads CSV</Button>
         </div>
+      </Card>
+
+      {/* Today's list */}
+      <Card className="p-4 space-y-3">
+        <div>
+          <h3 className="font-semibold">Today's list ({today.length})</h3>
+          <p className="text-sm text-muted-foreground">
+            The best leads with a business email, each with a draft of the first email. Edit if needed, then Approve or Skip.
+            Approving only marks it ready: nothing is sent until sending is set up.
+          </p>
+        </div>
+        {today.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-4 text-center">
+            Nothing waiting. Leads appear here once a business email has been found for them.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {today.map((l) => {
+              const d = draftFor(l);
+              return (
+                <div key={l.id} className="rounded-md border p-3 space-y-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium">
+                        {l.website ? <a href={l.website} target="_blank" rel="noreferrer" className="hover:underline">{l.brand}</a> : l.brand}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {l.email}
+                        {l.contact_source_url && (
+                          <> · <a href={l.contact_source_url} target="_blank" rel="noreferrer" className="hover:underline">where the email came from</a></>
+                        )}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(l.outreach_reasons ?? []).map((r) => <Badge key={r} variant="outline">{r}</Badge>)}
+                    </div>
+                  </div>
+                  <Input
+                    value={d.subject}
+                    aria-label={`Subject for ${l.brand}`}
+                    onChange={(e) => setDrafts({ ...drafts, [l.id]: { ...d, subject: e.target.value } })}
+                  />
+                  <Textarea
+                    value={d.body}
+                    rows={9}
+                    aria-label={`Email for ${l.brand}`}
+                    onChange={(e) => setDrafts({ ...drafts, [l.id]: { ...d, body: e.target.value } })}
+                  />
+                  <div className="flex gap-2">
+                    <Button size="sm" disabled={!!busy} onClick={() => decideOutreach(l, "approved")}>Approve</Button>
+                    <Button size="sm" variant="outline" disabled={!!busy} onClick={() => decideOutreach(l, "skipped")}>Skip</Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </Card>
 
       {/* Review queue */}
@@ -290,9 +397,14 @@ const LeadMiningPanel = () => {
                 ` Flag agreement so far: ${agreement.confirmed} of ${agreement.confirmed + agreement.rejected} (${Math.round((100 * agreement.confirmed) / (agreement.confirmed + agreement.rejected))}%).`}
             </p>
           </div>
-          <Button size="sm" variant="ghost" onClick={() => setShowAllNotices((v) => !v)}>
-            {showAllNotices ? "Show to review only" : "Show reviewed too"}
-          </Button>
+          <div className="flex flex-wrap gap-1">
+            <Button size="sm" variant="ghost" onClick={() => setShowLowConfidence((v) => !v)}>
+              {showLowConfidence ? "Hide banned-ingredient notices" : "Show banned-ingredient notices"}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setShowAllNotices((v) => !v)}>
+              {showAllNotices ? "Show to review only" : "Show reviewed too"}
+            </Button>
+          </div>
         </div>
         {notices.length === 0 ? (
           <p className="text-sm text-muted-foreground py-4 text-center">Nothing to review.</p>
@@ -336,7 +448,8 @@ const LeadMiningPanel = () => {
         <div>
           <h3 className="font-semibold">Pipeline ({leads.length})</h3>
           <p className="text-sm text-muted-foreground">
-            Add a website and "Find contacts" looks for a business email on it. Moving a lead to Do not contact suppresses it.
+            Websites are found with Brave Search (or add one yourself); "Find contacts" then looks for a business email on it,
+            for companies and LLPs only. Leads go to Odoo from Qualified onwards. Moving a lead to Do not contact suppresses it.
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -352,6 +465,7 @@ const LeadMiningPanel = () => {
                 <th className="py-2 pr-3">Email</th>
                 <th className="py-2 pr-3">Consent basis</th>
                 <th className="py-2 pr-3">Next</th>
+                <th className="py-2 pr-3">Odoo</th>
               </tr>
             </thead>
             <tbody>
@@ -397,6 +511,7 @@ const LeadMiningPanel = () => {
                     {l.next_action}
                     {l.next_action_date && <span className="block text-muted-foreground">{l.next_action_date}</span>}
                   </td>
+                  <td className="py-2 pr-3 text-xs">{l.odoo_lead_id ? `#${l.odoo_lead_id}` : "—"}</td>
                 </tr>
               ))}
             </tbody>

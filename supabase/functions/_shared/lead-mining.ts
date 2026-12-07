@@ -219,11 +219,27 @@ export function guessUkBased(
 export const COSMETICS_SIC_CODES = ["20420", "46450", "47750"];
 
 /**
- * Business codes that show a company is in beauty: making cosmetics
- * (20420), wholesaling them (46450), beauty retail (47750) or beauty
- * treatments (96020).
+ * Business codes that show a company sells beauty products: the brief's
+ * three, making cosmetics (20420), wholesaling them (46450) and beauty
+ * retail (47750). Beauty treatments (96020) are a service, so not here.
  */
-export const BEAUTY_SIC_CODES = [...COSMETICS_SIC_CODES, "96020"];
+export const BEAUTY_SIC_CODES = COSMETICS_SIC_CODES;
+
+/** Service businesses (salons, clinics, training): they sell treatments, not labelled products. */
+export const SERVICE_SIC_CODES = ["96020", "96040", "96090", "86220", "86230", "86900", "85590", "93130"];
+const SERVICE_NAME_RE =
+  /\b(salon|salons|clinic|clinics|nails?|lash(es)?|brows?|aesthetics?|barbers?|hair|hairdress\w*|spa|academy|training|tanning|wax(ing)?|massage|therapy|therapies|studio)\b/i;
+
+/**
+ * A salon, clinic or similar: its name says so, or it is registered only
+ * for services and not for making or selling cosmetics.
+ */
+export function isServiceBusiness(name: string, sicCodes: string[] | null | undefined): boolean {
+  const codes = sicCodes ?? [];
+  if (SERVICE_NAME_RE.test(name)) return true;
+  const sellsProducts = codes.some((c) => COSMETICS_SIC_CODES.includes(c));
+  return !sellsProducts && codes.some((c) => SERVICE_SIC_CODES.includes(c));
+}
 
 /**
  * Whether a Companies House match can be trusted. A company named in the
@@ -492,4 +508,125 @@ export function sourceReport(leads: Pick<PipelineLead, "source" | "stage">[]): S
       };
     })
     .sort((a, b) => b.total - a.total);
+}
+
+// ---------------------------------------------------------------------------
+// Company websites (Brave Search)
+// ---------------------------------------------------------------------------
+
+export interface SearchResult {
+  url: string;
+  title?: string;
+}
+
+// Directories, marketplaces and social sites: never a company's own website.
+const NOT_A_COMPANY_SITE =
+  /(^|\.)(company-information\.service\.gov\.uk|gov\.uk|companieshouse\.gov\.uk|opencorporates\.com|endole\.co\.uk|companycheck\.co\.uk|bizdb\.co\.uk|find-and-update\.company-information\.service\.gov\.uk|companiesintheuk\.co\.uk|checkcompany\.co\.uk|ukbizdb\.com|yell\.com|192\.com|thegazette\.co\.uk|dnb\.com|zoominfo\.com|crunchbase\.com|linkedin\.com|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com|youtube\.com|pinterest\.\w+|amazon\.\w+(\.\w+)?|ebay\.\w+(\.\w+)?|etsy\.com|wikipedia\.org|trustpilot\.com|google\.\w+|bing\.com|yelp\.\w+|treatwell\.co\.uk|fresha\.com|booksy\.com|bark\.com|indeed\.\w+|glassdoor\.\w+)$/i;
+
+const domainLabel = (host: string) =>
+  host.replace(/^www\./, "").replace(/\.(co|org|ltd|me|net)\.uk$|\.uk$|\.com$|\.co$|\.shop$|\.store$|\.beauty$|\.net$|\.org$|\.io$/i, "");
+
+/**
+ * The company's own website among search results: not a directory or social
+ * site, and a domain that spells the company name (e.g. "Dr Candyfloss Ltd"
+ * -> drcandyfloss.co.uk). Returns the site's home page, or null.
+ */
+export function pickCompanyWebsite(companyName: string, results: SearchResult[]): string | null {
+  const wanted = normaliseName(companyName).replace(/ /g, "");
+  if (wanted.length < 3) return null;
+  let best: { url: string; score: number } | null = null;
+  for (const r of results) {
+    const host = hostOf(r.url);
+    if (!host || NOT_A_COMPANY_SITE.test(host)) continue;
+    const label = domainLabel(host).replace(/[^a-z0-9]/g, "");
+    // Domain spells the name, or the name spells the domain (e.g. "skine" for "Skinè Ltd").
+    const domainScore =
+      label === wanted ? 1 : label.includes(wanted) || (label.length >= 4 && wanted.includes(label)) ? 0.8 : 0;
+    const titleScore = r.title ? nameSimilarity(companyName, r.title) : 0;
+    const score = domainScore + 0.2 * titleScore;
+    if (domainScore > 0 && (!best || score > best.score)) best = { url: `https://${host}`, score };
+  }
+  return best?.url ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Today's list: scoring and the first email
+// ---------------------------------------------------------------------------
+
+/** "DR CANDYFLOSS LTD" -> "Dr Candyfloss". */
+export function prettyCompanyName(name: string): string {
+  const plain = name.replace(/\s+(limited|ltd\.?|llp|plc)\s*$/i, "").replace(/\s*\(.*\)\s*$/, "").trim();
+  if (plain !== plain.toUpperCase()) return plain;
+  return plain.toLowerCase().replace(/(^|[\s\-&'(/])([a-z])/g, (_, p, c) => p + c.toUpperCase());
+}
+
+export const isEmailable = (consentBasis: string | null | undefined) =>
+  consentBasis === "Ltd or LLP: B2B email with opt-out" || consentBasis === "Consent given";
+
+export interface ScoreInput {
+  source: string | null;
+  priority: string | null;
+  gap_type: string | null;
+  sic_codes?: string[] | null;
+  business_type?: string | null;
+  created_at?: string | null;
+}
+
+/**
+ * How good a lead is for Today's list, with the reasons shown next to it.
+ * Brands with a confirmed label gap come first, then companies that make
+ * cosmetics, then wholesalers, then retailers; newer leads edge ahead.
+ */
+export function scoreLead(l: ScoreInput, now = Date.now()): { score: number; reasons: string[] } {
+  let score = 0;
+  const reasons: string[] = [];
+  const codes = l.sic_codes ?? [];
+  if (l.source === "OPSS notice" && l.gap_type && !/^(To verify|Not from notice)/.test(l.gap_type)) {
+    score += 40;
+    reasons.push(`Label gap: ${l.gap_type}`);
+  }
+  if (codes.includes("20420")) {
+    score += 30;
+    reasons.push("Makes cosmetics");
+  } else if (codes.includes("46450")) {
+    score += 20;
+    reasons.push("Wholesales cosmetics");
+  } else if (codes.includes("47750")) {
+    score += 12;
+    reasons.push("Beauty retail");
+  }
+  if (l.business_type === "White label manufacturer") {
+    score += 25;
+    reasons.push("White label: could bring many brands");
+  }
+  if (l.business_type === "Importer") score -= 15;
+  score += l.priority === "A" ? 15 : l.priority === "C" ? -10 : 0;
+  if (l.created_at) {
+    const days = (now - new Date(l.created_at).getTime()) / 86_400_000;
+    if (days <= 14) {
+      score += 5;
+      reasons.push("New this fortnight");
+    }
+  }
+  return { score, reasons };
+}
+
+/** Step 2 of the Sequences tab ("Email one"), filled in. */
+export function firstEmailDraft(brand: string, contactName: string | null | undefined): { subject: string; body: string } {
+  const b = prettyCompanyName(brand);
+  const name = contactName?.trim().split(/\s+/)[0] || "there";
+  return {
+    subject: `Free label check for ${b}?`,
+    body: [
+      `Hi ${name},`,
+      "",
+      `I'm Malvika from Labelring. We check cosmetics labels against UK rules before they go to print, things like RP name and address, INCI names, allergens, warnings and batch codes. We're starting a small pilot with a few UK brands and I'd love to run ${b}'s labels through it, free.`,
+      "",
+      "Worth a quick 15 minute look?",
+      "",
+      "Malvika",
+      "Labelring Ltd (company no. 16816508)",
+      "Not relevant? Reply STOP and I won't email again.",
+    ].join("\n"),
+  };
 }

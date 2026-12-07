@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  firstEmailDraft,
+  isEmailable,
+  isServiceBusiness,
+  pickCompanyWebsite,
+  prettyCompanyName,
+  scoreLead,
   bestCompanyMatch,
   businessEmails,
   companyNamesIn,
@@ -156,7 +162,7 @@ describe("Companies House", () => {
     expect(trustCompanyMatch("brand", ["70229"])).toBe(false);
     expect(trustCompanyMatch("brand", null)).toBe(false);
     expect(trustCompanyMatch("brand", ["47910", "20420"])).toBe(true);
-    expect(trustCompanyMatch("brand", ["96020"])).toBe(true);
+    expect(trustCompanyMatch("brand", ["96020"])).toBe(false);
   });
 
   it("maps legal form to the PECR basis", () => {
@@ -221,5 +227,61 @@ describe("weekly source report", () => {
     expect(ch.replyRate).toBe(0.5);
     expect(ch.callBooked).toBe(1);
     expect(ch.weak).toBe(false);
+  });
+});
+
+describe("salons and clinics", () => {
+  it("leaves out service businesses but keeps product companies", () => {
+    expect(isServiceBusiness("IVAR BEAUTY & SALON LTD", ["96020"])).toBe(true);
+    expect(isServiceBusiness("CROSSWIND CLINICS LTD", ["46450", "86230", "96020"])).toBe(true); // name says clinic
+    expect(isServiceBusiness("EVERGLOW BEAUTY LTD", ["96020"])).toBe(true); // services only
+    expect(isServiceBusiness("DR CANDYFLOSS LTD", ["20420", "47750", "47910"])).toBe(false);
+    expect(isServiceBusiness("URBAN COSMETICS LTD", ["47750", "96020"])).toBe(false); // sells products too
+    expect(isServiceBusiness("NEW BRAND LTD", [])).toBe(false);
+  });
+
+  it("no longer trusts beauty treatments (96020) for a brand-name match", () => {
+    expect(trustCompanyMatch("brand", ["96020"])).toBe(false);
+  });
+});
+
+describe("company websites", () => {
+  it("picks the site whose domain spells the company, skipping directories", () => {
+    const results = [
+      { url: "https://find-and-update.company-information.service.gov.uk/company/123", title: "DR CANDYFLOSS LTD" },
+      { url: "https://www.instagram.com/drcandyfloss", title: "Dr Candyfloss" },
+      { url: "https://drcandyfloss.co.uk/shop", title: "Dr Candyfloss | Skincare" },
+    ];
+    expect(pickCompanyWebsite("DR CANDYFLOSS LTD", results)).toBe("https://drcandyfloss.co.uk");
+  });
+
+  it("returns nothing when no result is the company's own site", () => {
+    expect(pickCompanyWebsite("AMORIVE LTD", [{ url: "https://www.endole.co.uk/company/1/amorive-ltd" }, { url: "https://unrelated.com" }])).toBeNull();
+  });
+});
+
+describe("today's list", () => {
+  it("ranks a confirmed label gap above a maker, and makers above retail", () => {
+    const gap = scoreLead({ source: "OPSS notice", priority: "A", gap_type: "Missing ingredient list" });
+    const maker = scoreLead({ source: "Companies House", priority: "B", gap_type: "Not from notice (channel)", sic_codes: ["20420"] });
+    const retail = scoreLead({ source: "Companies House", priority: "B", gap_type: "Not from notice (channel)", sic_codes: ["47750"] });
+    expect(gap.score).toBeGreaterThan(maker.score);
+    expect(maker.score).toBeGreaterThan(retail.score);
+    expect(maker.reasons).toContain("Makes cosmetics");
+  });
+
+  it("drafts the first email from the Sequences tab", () => {
+    const d = firstEmailDraft("DR CANDYFLOSS LTD", null);
+    expect(d.subject).toBe("Free label check for Dr Candyfloss?");
+    expect(d.body).toMatch(/^Hi there,/);
+    expect(d.body).toContain("Reply STOP");
+    expect(d.body).toContain("company no. 16816508");
+    expect(prettyCompanyName("You're Gorgeous")).toBe("You're Gorgeous");
+  });
+
+  it("only emails companies and LLPs, never unknown or sole traders", () => {
+    expect(isEmailable("Ltd or LLP: B2B email with opt-out")).toBe(true);
+    expect(isEmailable("Unknown")).toBe(false);
+    expect(isEmailable("Sole trader or partnership: consent only")).toBe(false);
   });
 });
