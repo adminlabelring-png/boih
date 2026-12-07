@@ -41,6 +41,29 @@ const { rows, invoke, query } = vi.hoisted(() => {
       source_url: null,
       exported_at: null,
     },
+    {
+      id: "l2",
+      brand: "DR CANDYFLOSS LTD",
+      stage: "3 Contact found",
+      source: "Companies House",
+      gap_type: "Not from notice (channel)",
+      uk_based: "Yes",
+      website: "https://drcandyfloss.co.uk",
+      email: "hello@drcandyfloss.co.uk",
+      contact_source_url: "https://drcandyfloss.co.uk/contact",
+      consent_basis: "Ltd or LLP: B2B email with opt-out",
+      next_action: null,
+      next_action_date: null,
+      source_url: null,
+      exported_at: null,
+      contact_name: null,
+      odoo_lead_id: 31,
+      outreach_status: "proposed",
+      outreach_score: 35,
+      outreach_reasons: ["Makes cosmetics"],
+      draft_subject: "Free label check for Dr Candyfloss?",
+      draft_body: "Hi there,",
+    },
   ],
   lead_suppression: [],
   lead_mining_runs: [],
@@ -49,7 +72,7 @@ const { rows, invoke, query } = vi.hoisted(() => {
 
 const invoke = vi.fn(async (_name: string, { body }: { body: { action: string } }) => {
   if (body.action === "status") {
-    return { data: { companiesHouseKey: false, notices: 1, pendingReview: 1, leads: 1, newCompanies: 0, suppressed: 0 }, error: null };
+    return { data: { companiesHouseKey: false, braveKey: false, odoo: true, todayWaiting: 1, notices: 1, pendingReview: 1, leads: 1, newCompanies: 0, suppressed: 0 }, error: null };
   }
   return { data: { decision: "confirmed", leadId: "l2" }, error: null };
 });
@@ -87,6 +110,19 @@ describe("LeadMiningPanel", () => {
     expect(await screen.findByText(/Companies House key not set/)).toBeInTheDocument();
     // Companies House buttons wait for the key.
     expect(screen.getByRole("button", { name: "Match on Companies House" })).toBeDisabled();
+  });
+
+  it("shows Today's list and approves a draft without sending it", async () => {
+    render(<LeadMiningPanel />);
+    expect(await screen.findByDisplayValue("Free label check for Dr Candyfloss?")).toBeInTheDocument();
+    expect(screen.getByText("Makes cosmetics")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Find websites" })).toBeDisabled(); // no Brave key
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("lead-mining", {
+        body: { action: "decide", leadId: "l2", decision: "approved", subject: "Free label check for Dr Candyfloss?", body: "Hi there," },
+      }),
+    );
   });
 
   it("confirms a flagged notice through the edge function", async () => {
