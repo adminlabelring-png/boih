@@ -10,7 +10,7 @@
 //   fetch           new OPSS cosmetics notices from GOV.UK, flagged for label gaps
 //   match           check notice brands and leads on Companies House
 //   incorporations  newly incorporated cosmetics companies
-//   websites        company websites found with a web search (Tavily, or Brave)
+//   websites        company websites found with a web search (Serper, Tavily or Brave)
 //   contacts        business emails from the websites of leads (companies and LLPs only)
 //   today           Today's list: the best 10-20 leads with a draft email
 //   decide          a person approves or skips a lead on Today's list (nothing is sent)
@@ -23,8 +23,8 @@
 // Settings (Edge Function secrets):
 //   COMPANIES_HOUSE_API_KEY  free key from developer.company-information.service.gov.uk.
 //                            Without it the Companies House steps are skipped.
-//   TAVILY_API_KEY           key from tavily.com (free plan). Without it (or BRAVE_SEARCH_API_KEY)
-//                            websites aren't looked up.
+//   SERPER_API_KEY           key from serper.dev (used first). TAVILY_API_KEY or
+//                            BRAVE_SEARCH_API_KEY also work. Without any, websites aren't looked up.
 //   ODOO_URL, ODOO_DB, ODOO_USERNAME, ODOO_API_KEY  (shared with sync-odoo-lead)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -415,9 +415,10 @@ function siteUrl(website: string): URL | null {
   }
 }
 
+const serperKey = () => Deno.env.get("SERPER_API_KEY")?.trim() || null;
 const tavilyKey = () => Deno.env.get("TAVILY_API_KEY")?.trim() || null;
 const braveKey = () => Deno.env.get("BRAVE_SEARCH_API_KEY")?.trim() || null;
-const searchConfigured = () => !!(tavilyKey() || braveKey());
+const searchConfigured = () => !!(serperKey() || tavilyKey() || braveKey());
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // Sites that are never a company's own website, left out of Tavily results.
@@ -428,10 +429,20 @@ const SKIP_DOMAINS = [
 ];
 
 /**
- * Web search for a company's website: Tavily when TAVILY_API_KEY is set,
- * otherwise Brave Search. Returns the result URLs and titles.
+ * Web search for a company's website: Serper (Google results) when
+ * SERPER_API_KEY is set, otherwise Tavily, otherwise Brave Search. Returns
+ * the result URLs and titles.
  */
 async function webSearch(query: string): Promise<{ results: SearchResult[]; engine: string }> {
+  const serper = serperKey();
+  if (serper) {
+    const res = await getJson("https://google.serper.dev/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-KEY": serper },
+      body: JSON.stringify({ q: query, gl: "uk", hl: "en", num: 10 }),
+    });
+    return { results: (res.organic ?? []).map((r: any) => ({ url: r.link, title: r.title })), engine: "Serper (Google)" };
+  }
   const tavily = tavilyKey();
   if (tavily) {
     const res = await getJson("https://api.tavily.com/search", {
@@ -461,7 +472,7 @@ async function webSearch(query: string): Promise<{ results: SearchResult[]; engi
  */
 async function findWebsites(db: Db, limit: number) {
   if (!searchConfigured()) {
-    return { skipped: true, reason: "Search key not set yet: add TAVILY_API_KEY as an Edge Function secret in Supabase." };
+    return { skipped: true, reason: "Search key not set yet: add SERPER_API_KEY as an Edge Function secret in Supabase." };
   }
   const { data: leads } = await db
     .from("pipeline_leads")
