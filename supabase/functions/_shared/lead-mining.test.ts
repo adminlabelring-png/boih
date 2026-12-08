@@ -286,6 +286,12 @@ describe("company websites", () => {
     ).toBe(false);
     // "London" in a product name is not a UK address.
     expect(looksLikeCompanySite("<title>Roseveil Shop</title><p>Burberry London EDP $80. 19th Ave New York, NY, USA</p>", "ROSEVEIL SHOP LIMITED", null, "https://roseveilshop.com")).toBe(false);
+    // The third live run: a US perfume store whose country picker lists the UK.
+    const usStore =
+      "<h1>Perfume Outlet</h1><p>Free standard shipping on orders over $59</p><select><option>United Kingdom (GBP £)</option></select><p>Eau de parfum $39.99 $24.50 $61.00</p>";
+    expect(looksLikeCompanySite(usStore, "PERFUME OUTLET LIMITED", null, "https://perfumeoutlet.com")).toBe(false);
+    // A UK shop that also shows one dollar price is still UK.
+    expect(looksLikeCompanySite("<h1>Daniel Diyepriye Beauty</h1><p>Body cream £18.00 £22.00 ($30 abroad)</p>", "DANIEL DIYEPRIYE BEAUTY LTD", null, "https://danieldiyepriyebeauty.com")).toBe(true);
   });
 
   it("returns nothing when no result is the company's own site", () => {

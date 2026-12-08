@@ -579,7 +579,8 @@ const UK_POSTCODE = /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/;
  * names the company (every word of the name, or the name run together), is
  * about beauty products, and shows a UK sign (a .uk address, £ prices, a UK
  * postcode, the company number, or "United Kingdom" / a UK nation). City names
- * don't count: "Burberry London" is a perfume, not an address.
+ * don't count: "Burberry London" is a perfume, not an address. A shop priced
+ * mostly in dollars is not a UK shop.
  */
 export function looksLikeCompanySite(html: string, companyName: string, companyNumber: string | null, siteUrl: string): boolean {
   const text = htmlToText(html);
@@ -589,11 +590,17 @@ export function looksLikeCompanySite(html: string, companyName: string, companyN
   const squashed = lower.replace(/[^a-z0-9]/g, "");
   const namesIt = words.length > 0 && (words.every((w) => new RegExp(`\\b${w}`).test(lower)) || (joined.length >= 5 && squashed.includes(joined)));
   const host = hostOf(siteUrl) ?? "";
+  const hasNumber = !!companyNumber && text.includes(companyNumber);
+  // A shop priced in dollars is a US (or other) store, even if its country
+  // picker lists "United Kingdom (GBP £)".
+  const dollars = (text.match(/\$\s?\d/g) ?? []).length;
+  const pounds = (text.match(/£\s?\d/g) ?? []).length;
+  if (dollars >= 3 && dollars > pounds && !/\.uk$/.test(host) && !hasNumber) return false;
   const uk =
     /\.uk$/.test(host) ||
-    /£\s?\d/.test(text) ||
+    pounds > 0 ||
     UK_POSTCODE.test(text) ||
-    (!!companyNumber && text.includes(companyNumber)) ||
+    hasNumber ||
     /\b(united kingdom|england|scotland|wales|northern ireland)\b/i.test(text);
   return namesIt && uk && BEAUTY_WORDS.test(text);
 }
