@@ -44,7 +44,8 @@ import {
   firstEmailDraft,
   isEmailable,
   isServiceBusiness,
-  pickCompanyWebsite,
+  candidateWebsites,
+  looksLikeCompanySite,
   scoreLead,
   BEAUTY_SIC_CODES,
   legalFormOf,
@@ -476,7 +477,7 @@ async function findWebsites(db: Db, limit: number) {
   }
   const { data: leads } = await db
     .from("pipeline_leads")
-    .select("id, brand, company_name")
+    .select("id, brand, company_name, company_number")
     .is("website", null)
     .is("website_checked_at", null)
     .in("stage", ["1 Identified", "2 Qualified"])
@@ -489,7 +490,19 @@ async function findWebsites(db: Db, limit: number) {
     const name = l.company_name || l.brand.replace(/\s*\(.*\)\s*$/, "");
     const query = `"${name.replace(/\s+(limited|ltd\.?|llp|plc)\s*$/i, "")}" UK`;
     const { results, engine } = await webSearch(query);
-    const website = pickCompanyWebsite(name, results);
+    // The home page has to name the company and look UK; first that does wins.
+    let website: string | null = null;
+    for (const candidate of candidateWebsites(name, results).slice(0, 3)) {
+      try {
+        const res = await fetch(candidate, { headers: { "User-Agent": UA }, redirect: "follow", signal: AbortSignal.timeout(8000) });
+        if (res.ok && looksLikeCompanySite(await res.text(), name, l.company_number, res.url || candidate)) {
+          website = candidate;
+          break;
+        }
+      } catch {
+        // Unreachable: try the next candidate.
+      }
+    }
     if (website) found++;
     await db.from("pipeline_leads").update({
       website_checked_at: new Date().toISOString(),
