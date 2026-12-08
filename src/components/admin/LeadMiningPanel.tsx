@@ -302,7 +302,7 @@ const LeadMiningPanel = () => {
             <Badge variant="outline">{approvedCount} approved, waiting for sending</Badge>
             {!status.searchKey && (
               <Badge variant="outline" className="bg-risk-medium-bg text-risk-medium">
-                Tavily key not set: websites aren't looked up
+                Serper key not set: websites aren't looked up
               </Badge>
             )}
             {!status.odoo && (
