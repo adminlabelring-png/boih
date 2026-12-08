@@ -568,13 +568,18 @@ export function candidateWebsites(companyName: string, results: SearchResult[]):
 export const pickCompanyWebsite = (companyName: string, results: SearchResult[]): string | null =>
   candidateWebsites(companyName, results)[0] ?? null;
 
+// What a beauty company's site talks about (a study-abroad agency doesn't).
+const BEAUTY_WORDS =
+  /\b(beauty|cosmetics?|skin ?care|skin|serums?|moisturi[sz]er|creams?|lotions?|perfumes?|fragrances?|parfum|eau de|make-?up|lipsticks?|mascara|foundation|nails?|hair ?care|shampoo|conditioner|soaps?|bath|body care|fragrance|scent|aroma)\b/i;
+
 const UK_POSTCODE = /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/;
 
 /**
- * Whether a home page is plausibly this UK company's own site: it names the
- * company (every word of the name, or the name run together) and shows a UK
- * sign (a .uk address, £ prices, a UK postcode, the company number or a UK
- * place name).
+ * Whether a home page is plausibly this UK beauty company's own site: it
+ * names the company (every word of the name, or the name run together), is
+ * about beauty products, and shows a UK sign (a .uk address, £ prices, a UK
+ * postcode, the company number, or "United Kingdom" / a UK nation). City names
+ * don't count: "Burberry London" is a perfume, not an address.
  */
 export function looksLikeCompanySite(html: string, companyName: string, companyNumber: string | null, siteUrl: string): boolean {
   const text = htmlToText(html);
@@ -589,8 +594,8 @@ export function looksLikeCompanySite(html: string, companyName: string, companyN
     /£\s?\d/.test(text) ||
     UK_POSTCODE.test(text) ||
     (!!companyNumber && text.includes(companyNumber)) ||
-    /\b(united kingdom|england|scotland|wales|northern ireland|london|manchester|birmingham|leeds|glasgow)\b/i.test(text);
-  return namesIt && uk;
+    /\b(united kingdom|england|scotland|wales|northern ireland)\b/i.test(text);
+  return namesIt && uk && BEAUTY_WORDS.test(text);
 }
 
 // ---------------------------------------------------------------------------

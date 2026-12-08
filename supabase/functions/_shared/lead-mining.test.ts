@@ -269,12 +269,23 @@ describe("company websites", () => {
   });
 
   it("checks the home page names the company and is UK", () => {
-    const page = "<title>Zain Global | Cosmetics wholesale</title><p>Prices from £4.99. Unit 3, Leeds LS1 4AB</p>";
+    const page = "<title>Zain Global | Cosmetics wholesale</title><p>Skincare from £4.99. Unit 3, Leeds LS1 4AB</p>";
     expect(looksLikeCompanySite(page, "ZAINGLOBAL LTD", null, "https://zainglobal.com")).toBe(true);
     expect(looksLikeCompanySite(page, "PERFUME OUTLET LIMITED", null, "https://perfumeoutlet.com")).toBe(false);
     // Names it, but nothing UK about it.
     expect(looksLikeCompanySite("<h1>Perfume Outlet</h1><p>Free shipping across the USA, $9.99</p>", "PERFUME OUTLET LIMITED", null, "https://perfumeoutlet.com")).toBe(false);
     expect(looksLikeCompanySite("<h1>Perfume Outlet</h1><footer>Company no. 16123456</footer>", "PERFUME OUTLET LIMITED", "16123456", "https://perfumeoutlet.com")).toBe(true);
+    // The second live run: a London study-abroad agency with the same name.
+    expect(
+      looksLikeCompanySite(
+        "<title>Zain Global | Study Abroad Consultant UK</title><p>251-253 Commercial Road London, E1 2BT. Study in UK, Europe, USA.</p>",
+        "ZAINGLOBAL LTD",
+        null,
+        "https://zainglobal.co.uk",
+      ),
+    ).toBe(false);
+    // "London" in a product name is not a UK address.
+    expect(looksLikeCompanySite("<title>Roseveil Shop</title><p>Burberry London EDP $80. 19th Ave New York, NY, USA</p>", "ROSEVEIL SHOP LIMITED", null, "https://roseveilshop.com")).toBe(false);
   });
 
   it("returns nothing when no result is the company's own site", () => {
