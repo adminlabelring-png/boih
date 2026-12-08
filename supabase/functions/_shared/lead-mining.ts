@@ -531,22 +531,66 @@ const domainLabel = (host: string) =>
  * site, and a domain that spells the company name (e.g. "Dr Candyfloss Ltd"
  * -> drcandyfloss.co.uk). Returns the site's home page, or null.
  */
-export function pickCompanyWebsite(companyName: string, results: SearchResult[]): string | null {
+/** A host on its own registrable domain (www. allowed), not a page on someone else's site. */
+const isOwnDomain = (host: string) => {
+  const h = host.replace(/^www\./, "");
+  const parts = h.split(".");
+  const secondLevel = /\.(co|org|ltd|me|net|plc|ac|gov)\.uk$/.test(h);
+  return parts.length === (secondLevel ? 3 : 2);
+};
+
+/**
+ * Candidate websites for a company among search results, best first: its
+ * own domain (no subdomains of other sites), not a directory or social site,
+ * and a domain that starts with the company name (e.g. "Dr Candyfloss Ltd" ->
+ * drcandyfloss.co.uk or drcandyflossuk.com), or that the name starts with
+ * ("Skinè Ltd" -> skine.co.uk). Each still has to pass looksLikeCompanySite.
+ */
+export function candidateWebsites(companyName: string, results: SearchResult[]): string[] {
   const wanted = normaliseName(companyName).replace(/ /g, "");
-  if (wanted.length < 3) return null;
-  let best: { url: string; score: number } | null = null;
+  if (wanted.length < 3) return [];
+  const scored = new Map<string, number>();
   for (const r of results) {
     const host = hostOf(r.url);
-    if (!host || NOT_A_COMPANY_SITE.test(host)) continue;
+    if (!host || NOT_A_COMPANY_SITE.test(host) || !isOwnDomain(host)) continue;
     const label = domainLabel(host).replace(/[^a-z0-9]/g, "");
-    // Domain spells the name, or the name spells the domain (e.g. "skine" for "Skinè Ltd").
     const domainScore =
-      label === wanted ? 1 : label.includes(wanted) || (label.length >= 4 && wanted.includes(label)) ? 0.8 : 0;
-    const titleScore = r.title ? nameSimilarity(companyName, r.title) : 0;
-    const score = domainScore + 0.2 * titleScore;
-    if (domainScore > 0 && (!best || score > best.score)) best = { url: `https://${host}`, score };
+      label === wanted ? 1 : label.startsWith(wanted) ? 0.9 : label.length >= 5 && wanted.startsWith(label) ? 0.8 : 0;
+    if (!domainScore) continue;
+    const url = `https://${host.replace(/^www\./, "")}`;
+    const score = domainScore + 0.2 * (r.title ? nameSimilarity(companyName, r.title) : 0) + (/\.uk$/.test(host) ? 0.05 : 0);
+    if (score > (scored.get(url) ?? 0)) scored.set(url, score);
   }
-  return best?.url ?? null;
+  return [...scored.entries()].sort((x, y) => y[1] - x[1]).map(([url]) => url);
+}
+
+/** The best candidate, if any (see candidateWebsites). */
+export const pickCompanyWebsite = (companyName: string, results: SearchResult[]): string | null =>
+  candidateWebsites(companyName, results)[0] ?? null;
+
+const UK_POSTCODE = /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/;
+
+/**
+ * Whether a home page is plausibly this UK company's own site: it names the
+ * company (every word of the name, or the name run together) and shows a UK
+ * sign (a .uk address, £ prices, a UK postcode, the company number or a UK
+ * place name).
+ */
+export function looksLikeCompanySite(html: string, companyName: string, companyNumber: string | null, siteUrl: string): boolean {
+  const text = htmlToText(html);
+  const lower = text.toLowerCase();
+  const words = normaliseName(companyName).split(" ").filter((w) => w.length > 1);
+  const joined = words.join("");
+  const squashed = lower.replace(/[^a-z0-9]/g, "");
+  const namesIt = words.length > 0 && (words.every((w) => new RegExp(`\\b${w}`).test(lower)) || (joined.length >= 5 && squashed.includes(joined)));
+  const host = hostOf(siteUrl) ?? "";
+  const uk =
+    /\.uk$/.test(host) ||
+    /£\s?\d/.test(text) ||
+    UK_POSTCODE.test(text) ||
+    (!!companyNumber && text.includes(companyNumber)) ||
+    /\b(united kingdom|england|scotland|wales|northern ireland|london|manchester|birmingham|leeds|glasgow)\b/i.test(text);
+  return namesIt && uk;
 }
 
 // ---------------------------------------------------------------------------

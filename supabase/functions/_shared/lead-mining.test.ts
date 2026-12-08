@@ -3,6 +3,8 @@ import {
   firstEmailDraft,
   isEmailable,
   isServiceBusiness,
+  candidateWebsites,
+  looksLikeCompanySite,
   pickCompanyWebsite,
   prettyCompanyName,
   scoreLead,
@@ -253,6 +255,26 @@ describe("company websites", () => {
       { url: "https://drcandyfloss.co.uk/shop", title: "Dr Candyfloss | Skincare" },
     ];
     expect(pickCompanyWebsite("DR CANDYFLOSS LTD", results)).toBe("https://drcandyfloss.co.uk");
+  });
+
+  it("rejects names merely inside a domain, and pages on other sites", () => {
+    // The first live run picked these wrongly.
+    expect(pickCompanyWebsite("ZA BEAUTY LIMITED", [{ url: "https://aldizabeauty.uk" }])).toBeNull();
+    expect(pickCompanyWebsite("BEAUTY ECOM LTD", [{ url: "https://beauty-ecom.intervivos.co.uk/" }])).toBeNull();
+    expect(pickCompanyWebsite("ZAINGLOBAL LTD", [{ url: "https://www.zainglobal.co.uk/about" }])).toBe("https://zainglobal.co.uk");
+    expect(candidateWebsites("SKINÈ LTD", [{ url: "https://skine.co.uk" }, { url: "https://skineuk.com" }])).toEqual([
+      "https://skine.co.uk",
+      "https://skineuk.com",
+    ]);
+  });
+
+  it("checks the home page names the company and is UK", () => {
+    const page = "<title>Zain Global | Cosmetics wholesale</title><p>Prices from £4.99. Unit 3, Leeds LS1 4AB</p>";
+    expect(looksLikeCompanySite(page, "ZAINGLOBAL LTD", null, "https://zainglobal.com")).toBe(true);
+    expect(looksLikeCompanySite(page, "PERFUME OUTLET LIMITED", null, "https://perfumeoutlet.com")).toBe(false);
+    // Names it, but nothing UK about it.
+    expect(looksLikeCompanySite("<h1>Perfume Outlet</h1><p>Free shipping across the USA, $9.99</p>", "PERFUME OUTLET LIMITED", null, "https://perfumeoutlet.com")).toBe(false);
+    expect(looksLikeCompanySite("<h1>Perfume Outlet</h1><footer>Company no. 16123456</footer>", "PERFUME OUTLET LIMITED", "16123456", "https://perfumeoutlet.com")).toBe(true);
   });
 
   it("returns nothing when no result is the company's own site", () => {
