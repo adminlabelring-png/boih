@@ -66,13 +66,38 @@ const { rows, invoke, query } = vi.hoisted(() => {
     },
   ],
   lead_suppression: [],
+  lead_outreach_emails: [
+    {
+      id: "e1",
+      lead_id: "l3",
+      step: 2,
+      to_email: "hi@roseveil.co.uk",
+      subject: "Re: Free label check for Roseveil?",
+      status: "queued",
+      due_at: "2026-12-14T10:00:00Z",
+      sent_at: null,
+      error: null,
+      pipeline_leads: { brand: "ROSEVEIL SHOP LIMITED" },
+    },
+  ],
+  lead_outreach_replies: [
+    {
+      id: "r1",
+      kind: "opt_out",
+      from_address: "owner@brand.co.uk",
+      subject: "Re: Free label check",
+      snippet: "STOP",
+      received_at: "2026-12-09T10:00:00Z",
+      pipeline_leads: { brand: "Some Brand" },
+    },
+  ],
   lead_mining_runs: [],
   lead_reports: [],
 };
 
 const invoke = vi.fn(async (_name: string, { body }: { body: { action: string } }) => {
   if (body.action === "status") {
-    return { data: { companiesHouseKey: false, searchKey: false, odoo: true, todayWaiting: 1, notices: 1, pendingReview: 1, leads: 1, newCompanies: 0, suppressed: 0 }, error: null };
+    return { data: { mailbox: false, mailboxAddress: null, sendingEnabled: false, dailyLimit: 5, queued: 1, companiesHouseKey: false, searchKey: false, odoo: true, todayWaiting: 1, notices: 1, pendingReview: 1, leads: 1, newCompanies: 0, suppressed: 0 }, error: null };
   }
   return { data: { decision: "confirmed", leadId: "l2" }, error: null };
 });
@@ -123,6 +148,17 @@ describe("LeadMiningPanel", () => {
         body: { action: "decide", leadId: "l2", decision: "approved", subject: "Free label check for Dr Candyfloss?", body: "Hi there," },
       }),
     );
+  });
+
+  it("shows the sending section: queued follow-ups, replies, and no switch without a mailbox", async () => {
+    render(<LeadMiningPanel />);
+    expect(await screen.findByText("Email two (day 5)")).toBeInTheDocument();
+    expect(screen.getByText("ROSEVEIL SHOP LIMITED")).toBeInTheDocument();
+    expect(screen.getByText("Opted out")).toBeInTheDocument();
+    expect(await screen.findByText(/Mailbox not set up/)).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Sending on" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send test email to myself" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
   });
 
   it("confirms a flagged notice through the edge function", async () => {
