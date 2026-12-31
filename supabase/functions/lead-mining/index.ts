@@ -1,6 +1,7 @@
 // Edge function: lead mining for Labelring (CTO brief in the Outreach
 // Pipeline workbook). Finds UK cosmetics brands with label gaps or about to
-// launch and logs them for review. It never contacts anyone.
+// launch and logs them for review. It emails a lead only after a person
+// approves it on Today's list, and only while sending is turned on.
 //
 // Called by admins from /admin/leads (Lead mining tab) and weekly by pg_cron
 // (see migration 20261128120000_lead_mining.sql), which sends x-cron-secret.
@@ -13,7 +14,11 @@
 //   websites        company websites found with a web search (Serper, Tavily or Brave)
 //   contacts        business emails from the websites of leads (companies and LLPs only)
 //   today           Today's list: the best 10-20 leads with a draft email
-//   decide          a person approves or skips a lead on Today's list (nothing is sent)
+//   decide          a person approves (queues Email one) or skips a lead on Today's list
+//   send            read replies, then send due emails (Email one, Email two on day 5,
+//                   Close out on day 12) within the daily limit, weekdays 8am-6pm UK
+//   replies         read replies only (a reply, STOP or a bounce stops the sequence)
+//   test_mail       a test email to the mailbox itself, and an inbox login
 //   odoo_push       qualified leads (stage 2 or later) to Odoo CRM
 //   odoo_pull       opt-outs from Odoo back to the suppression list
 //   review          a person confirms or rejects a flagged notice
@@ -26,10 +31,12 @@
 //   SERPER_API_KEY           key from serper.dev (used first). TAVILY_API_KEY or
 //                            BRAVE_SEARCH_API_KEY also work. Without any, websites aren't looked up.
 //   ODOO_URL, ODOO_DB, ODOO_USERNAME, ODOO_API_KEY  (shared with sync-odoo-lead)
+//   IONOS_SMTP_USER, IONOS_SMTP_PASSWORD  the mailbox outreach is sent from (see sending.ts)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { odooCall, odooConfigured, odooConnect, tagId } from "./odoo.ts";
 import { serviceClient } from "../_shared/quota.ts";
+import { checkReplies, mailboxAddress, mailboxConfigured, queueFirstEmail, sendDue, settings, testMailbox } from "./sending.ts";
 import {
   bestCompanyMatch,
   trustCompanyMatch,
@@ -673,7 +680,7 @@ async function buildToday(db: Db) {
   return { proposed: candidates.length, waiting: (pending ?? 0) + candidates.length, eligible: (leads ?? []).length };
 }
 
-/** Approve (ready to send once sending is set up) or skip. Nothing is sent here. */
+/** Approve (queues Email one, sent now if sending is on) or skip. */
 async function decide(db: Db, body: any, reviewer: string) {
   const decision = body.decision as "approved" | "skipped";
   if (!["approved", "skipped"].includes(decision) || typeof body.leadId !== "string") {
@@ -688,9 +695,19 @@ async function decide(db: Db, body: any, reviewer: string) {
     if (typeof body.subject === "string" && body.subject.trim()) update.draft_subject = body.subject.trim().slice(0, 200);
     if (typeof body.body === "string" && body.body.trim()) update.draft_body = body.body.trim().slice(0, 5000);
   }
-  const { error } = await db.from("pipeline_leads").update(update).eq("id", body.leadId).eq("outreach_status", "proposed");
+  const { data: changed, error } = await db
+    .from("pipeline_leads")
+    .update(update)
+    .eq("id", body.leadId)
+    .eq("outreach_status", "proposed")
+    .select("id");
   if (error) throw error;
-  return { decision };
+  if (decision !== "approved" || !changed?.length) return { decision };
+  await queueFirstEmail(db, body.leadId, reviewer);
+  // Send Email one straight away when sending is on (follow-ups wait for the
+  // scheduled run, which reads replies first).
+  const sending = mailboxConfigured() ? await sendDue(db, { checkReplies: false }) : null;
+  return { decision, queued: true, sending };
 }
 
 // ---------------------------------------------------------------------------
@@ -860,7 +877,13 @@ async function status(db: Db) {
     const { count: c } = await q;
     return c ?? 0;
   };
+  const s = await settings(db);
   return {
+    mailbox: mailboxConfigured(),
+    mailboxAddress: mailboxConfigured() ? mailboxAddress() : null,
+    sendingEnabled: !!s.sending_enabled,
+    dailyLimit: s.daily_limit,
+    queued: await count("lead_outreach_emails", "status", "queued"),
     companiesHouseKey: !!chKey(),
     searchKey: searchConfigured(),
     odoo: odooConfigured(),
@@ -906,7 +929,7 @@ Deno.serve(async (req) => {
   }
   const action = String(body.action ?? "status");
   if (action === "status") return json(await status(db));
-  if (trigger === "cron" && !["fetch", "match", "incorporations", "websites", "contacts", "odoo_pull", "odoo_push", "today", "report"].includes(action)) {
+  if (trigger === "cron" && !["fetch", "match", "incorporations", "websites", "contacts", "odoo_pull", "odoo_push", "today", "report", "send"].includes(action)) {
     return json({ error: "Not allowed" }, 403);
   }
 
@@ -937,6 +960,15 @@ Deno.serve(async (req) => {
         break;
       case "decide":
         result = await decide(db, body, reviewer);
+        break;
+      case "send":
+        result = await sendDue(db, { checkReplies: true });
+        break;
+      case "replies":
+        result = await checkReplies(db);
+        break;
+      case "test_mail":
+        result = await testMailbox(db);
         break;
       case "odoo_push":
         result = await odooPush(db, Math.min(Number(body.limit) || 40, 100));

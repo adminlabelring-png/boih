@@ -5,13 +5,14 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 import { Download, ExternalLink, RefreshCw } from "lucide-react";
 
 // Lead mining (CTO brief): OPSS notices flagged for label gaps, new
 // cosmetics companies, the Pipeline, the suppression list and the weekly
-// source report. Runs the lead-mining edge function; nothing is sent to
-// anyone from here.
+// source report. Runs the lead-mining edge function. Email goes only to
+// leads approved on Today's list, and only while sending is turned on.
 
 const STAGES = [
   "1 Identified", "2 Qualified", "3 Contact found", "4 Contacted", "5 Replied",
@@ -19,6 +20,11 @@ const STAGES = [
 ];
 
 interface Status {
+  mailbox: boolean;
+  mailboxAddress: string | null;
+  sendingEnabled: boolean;
+  dailyLimit: number;
+  queued: number;
   companiesHouseKey: boolean;
   searchKey: boolean;
   odoo: boolean;
@@ -73,6 +79,45 @@ interface Lead {
   draft_subject: string | null;
   draft_body: string | null;
 }
+
+interface OutreachEmail {
+  id: string;
+  lead_id: string;
+  step: number;
+  to_email: string;
+  subject: string;
+  status: "queued" | "sent" | "failed" | "cancelled";
+  due_at: string;
+  sent_at: string | null;
+  error: string | null;
+  pipeline_leads: { brand: string } | null;
+}
+
+interface OutreachReply {
+  id: string;
+  kind: "reply" | "opt_out" | "bounce" | "auto_reply";
+  from_address: string | null;
+  subject: string | null;
+  snippet: string | null;
+  received_at: string;
+  pipeline_leads: { brand: string } | null;
+}
+
+const STEP_NAMES: Record<number, string> = { 1: "Email one", 2: "Email two (day 5)", 3: "Close out (day 12)" };
+const REPLY_NAMES: Record<OutreachReply["kind"], string> = {
+  reply: "Replied",
+  opt_out: "Opted out",
+  bounce: "Bounced",
+  auto_reply: "Out of office",
+};
+const emailStatusClass: Record<OutreachEmail["status"], string> = {
+  queued: "",
+  sent: "bg-risk-low-bg text-risk-low",
+  failed: "bg-risk-high-bg text-risk-high",
+  cancelled: "bg-muted text-muted-foreground",
+};
+const when = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
 
 interface Suppression {
   id: string;
@@ -148,6 +193,9 @@ const LeadMiningPanel = () => {
   const [showLowConfidence, setShowLowConfidence] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, { subject: string; body: string }>>({});
   const [newSupp, setNewSupp] = useState({ email: "", domain: "", brand: "" });
+  const [emails, setEmails] = useState<OutreachEmail[]>([]);
+  const [replies, setReplies] = useState<OutreachReply[]>([]);
+  const [limitInput, setLimitInput] = useState("");
 
   const load = useCallback(async () => {
     let noticeQuery = supabase
@@ -156,7 +204,7 @@ const LeadMiningPanel = () => {
       .order("published_at", { ascending: false })
       .limit(200);
     if (!showLowConfidence) noticeQuery = noticeQuery.neq("confidence", "low");
-    const [st, n, l, s, r, rep] = await Promise.all([
+    const [st, n, l, s, r, rep, em, rp] = await Promise.all([
       call<Status>("status").catch((e) => {
         toast.error(`Lead mining: ${e.message}`);
         return null;
@@ -166,6 +214,10 @@ const LeadMiningPanel = () => {
       supabase.from("lead_suppression" as never).select("*").order("added_at", { ascending: false }),
       supabase.from("lead_mining_runs" as never).select("*").order("started_at", { ascending: false }).limit(10),
       supabase.from("lead_reports" as never).select("week_ending, report").order("created_at", { ascending: false }).limit(1).maybeSingle(),
+      supabase.from("lead_outreach_emails" as never).select("id, lead_id, step, to_email, subject, status, due_at, sent_at, error, pipeline_leads(brand)")
+        .order("created_at", { ascending: false }).limit(50),
+      supabase.from("lead_outreach_replies" as never).select("id, kind, from_address, subject, snippet, received_at, pipeline_leads(brand)")
+        .order("received_at", { ascending: false }).limit(20),
     ]);
     setStatus(st);
     setNotices((n.data ?? []) as Notice[]);
@@ -173,6 +225,9 @@ const LeadMiningPanel = () => {
     setSuppression((s.data ?? []) as Suppression[]);
     setRuns((r.data ?? []) as Run[]);
     setReport((rep.data ?? null) as Report | null);
+    setEmails((em.data ?? []) as OutreachEmail[]);
+    setReplies((rp.data ?? []) as OutreachReply[]);
+    if (st) setLimitInput(String(st.dailyLimit));
   }, [showAllNotices, showLowConfidence]);
 
   useEffect(() => {
@@ -231,15 +286,63 @@ const LeadMiningPanel = () => {
   const today = leads
     .filter((l) => l.outreach_status === "proposed")
     .sort((a, b) => (b.outreach_score ?? 0) - (a.outreach_score ?? 0));
-  const approvedCount = leads.filter((l) => l.outreach_status === "approved").length;
 
   const draftFor = (l: Lead) => drafts[l.id] ?? { subject: l.draft_subject ?? "", body: l.draft_body ?? "" };
 
   const decideOutreach = (l: Lead, decision: "approved" | "skipped") =>
     run(`outreach-${l.id}`, async () => {
       const d = draftFor(l);
-      await call("decide", { leadId: l.id, decision, subject: d.subject, body: d.body });
-      return decision === "approved" ? `${l.brand} approved. Nothing is sent until sending is set up.` : `${l.brand} skipped.`;
+      const r = await call<{ sending?: { sent?: number; reason?: string } | null }>("decide", {
+        leadId: l.id,
+        decision,
+        subject: d.subject,
+        body: d.body,
+      });
+      if (decision === "skipped") return `${l.brand} skipped.`;
+      if (r?.sending?.sent) return `${l.brand} approved. Email one sent to ${l.email}.`;
+      return `${l.brand} approved. Email one is queued${r?.sending?.reason ? `: ${r.sending.reason}` : "."}`;
+    });
+
+  const saveSettings = async (patch: { sending_enabled?: boolean; daily_limit?: number }) => {
+    const { error } = await supabase
+      .from("lead_outreach_settings" as never)
+      .update({ ...patch, updated_at: new Date().toISOString() } as never)
+      .eq("id", 1);
+    if (error) toast.error(error.message);
+    else if (patch.sending_enabled !== undefined) toast.success(patch.sending_enabled ? "Sending is on." : "Sending is off.");
+    else toast.success("Saved.");
+    load();
+  };
+
+  const saveLimit = () => {
+    const n = Number(limitInput);
+    if (!Number.isInteger(n) || n < 1 || n > 30) return toast.error("The daily limit is a whole number from 1 to 30.");
+    saveSettings({ daily_limit: n });
+  };
+
+  const setEmailStatus = async (e: OutreachEmail, status: "queued" | "cancelled") => {
+    const patch = status === "queued" ? { status, error: null, due_at: new Date().toISOString() } : { status, error: "Cancelled by hand" };
+    const { error } = await supabase.from("lead_outreach_emails" as never).update(patch as never).eq("id", e.id);
+    if (error) toast.error(error.message);
+    load();
+  };
+
+  const testMail = () =>
+    run("test_mail", async () => {
+      const r = await call<{ skipped?: boolean; reason?: string; sentTo?: string }>("test_mail");
+      return r.skipped ? String(r.reason) : `Test email sent to ${r.sentTo}, and the inbox can be read. Check the inbox.`;
+    });
+
+  const sendNow = () =>
+    run("send", async () => {
+      const r = await call<{ skipped?: boolean; reason?: string; sent?: number; cancelled?: number; failures?: string[]; replies?: Record<string, unknown> | null }>("send");
+      if (r.skipped) return String(r.reason);
+      const parts = [`${r.sent ?? 0} sent`];
+      if (r.cancelled) parts.push(`${r.cancelled} cancelled`);
+      if (r.failures?.length) parts.push(`failed: ${r.failures.join("; ")}`);
+      if (r.replies) parts.push(`inbox: ${summaryText(r.replies)}`);
+      if (r.reason) parts.push(r.reason);
+      return parts.join(" · ");
     });
 
   const syncOdoo = () =>
@@ -287,7 +390,7 @@ const LeadMiningPanel = () => {
           <div>
             <h2 className="text-base font-semibold">Lead mining</h2>
             <p className="text-sm text-muted-foreground">
-              Runs automatically every morning; the source report every Friday. Nothing is sent to anyone.
+              Runs automatically every morning; the source report every Friday. Email goes only to leads you approve, and only while sending is on.
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4 mr-1.5" />Refresh</Button>
@@ -299,7 +402,7 @@ const LeadMiningPanel = () => {
             <Badge variant="outline">{status.leads} leads</Badge>
             <Badge variant="outline">{status.newCompanies} new companies</Badge>
             <Badge variant="outline">{status.suppressed} suppressed</Badge>
-            <Badge variant="outline">{approvedCount} approved, waiting for sending</Badge>
+            <Badge variant="outline">{status.queued} emails queued</Badge>
             {!status.searchKey && (
               <Badge variant="outline" className="bg-risk-medium-bg text-risk-medium">
                 Serper key not set: websites aren't looked up
@@ -335,7 +438,9 @@ const LeadMiningPanel = () => {
           <h3 className="font-semibold">Today's list ({today.length})</h3>
           <p className="text-sm text-muted-foreground">
             The best leads with a business email, each with a draft of the first email. Edit if needed, then Approve or Skip.
-            Approving only marks it ready: nothing is sent until sending is set up.
+            {status?.sendingEnabled
+              ? " Approve sends Email one now (weekdays 8am to 6pm, within the daily limit; otherwise at the next chance)."
+              : " Approve queues Email one; it is sent once sending is turned on below."}
           </p>
         </div>
         {today.length === 0 ? (
@@ -382,6 +487,85 @@ const LeadMiningPanel = () => {
                 </div>
               );
             })}
+          </div>
+        )}
+      </Card>
+
+      {/* Sending */}
+      <Card className="p-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="font-semibold">Sending</h3>
+            <p className="text-sm text-muted-foreground">
+              {status?.mailbox
+                ? `From ${status.mailboxAddress}. `
+                : "Mailbox not set up: add IONOS_SMTP_USER and IONOS_SMTP_PASSWORD as Edge Function secrets. "}
+              Email one when you approve, Email two on day 5 and a close out on day 12. A reply, STOP or a bounce stops the
+              rest. Weekdays 8am to 6pm UK time.
+            </p>
+          </div>
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <Switch
+              checked={!!status?.sendingEnabled}
+              disabled={!status?.mailbox}
+              onCheckedChange={(v) => saveSettings({ sending_enabled: v })}
+              aria-label="Sending on"
+            />
+            {status?.sendingEnabled ? "Sending on" : "Sending off"}
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm">Daily limit</span>
+          <Input className="w-20" type="number" min={1} max={30} value={limitInput} aria-label="Daily limit" onChange={(e) => setLimitInput(e.target.value)} />
+          <Button size="sm" variant="outline" onClick={saveLimit}>Save</Button>
+          <Button size="sm" variant="outline" disabled={!!busy || !status?.mailbox} onClick={testMail}>
+            {busy === "test_mail" ? "Sending…" : "Send test email to myself"}
+          </Button>
+          <Button size="sm" variant="outline" disabled={!!busy || !status?.mailbox} onClick={sendNow}>
+            {busy === "send" ? "Working…" : "Check replies and send due emails"}
+          </Button>
+        </div>
+        {emails.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-2">No emails yet.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs text-muted-foreground">
+                <tr><th className="py-1 pr-2">Lead</th><th className="pr-2">Email</th><th className="pr-2">Status</th><th className="pr-2">When</th><th /></tr>
+              </thead>
+              <tbody>
+                {emails.map((e) => (
+                  <tr key={e.id} className="border-t align-top">
+                    <td className="py-1.5 pr-2">{e.pipeline_leads?.brand ?? ""}<div className="text-xs text-muted-foreground">{e.to_email}</div></td>
+                    <td className="pr-2">{STEP_NAMES[e.step]}<div className="text-xs text-muted-foreground">{e.subject}</div></td>
+                    <td className="pr-2">
+                      <Badge variant="outline" className={emailStatusClass[e.status]}>{e.status}</Badge>
+                      {e.error && <div className="text-xs text-muted-foreground max-w-xs">{e.error}</div>}
+                    </td>
+                    <td className="pr-2 whitespace-nowrap">{e.status === "sent" ? when(e.sent_at) : e.status === "queued" ? `due ${when(e.due_at)}` : ""}</td>
+                    <td className="text-right">
+                      {e.status === "queued" && <Button size="sm" variant="ghost" onClick={() => setEmailStatus(e, "cancelled")}>Cancel</Button>}
+                      {e.status === "failed" && <Button size="sm" variant="ghost" onClick={() => setEmailStatus(e, "queued")}>Retry</Button>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {replies.length > 0 && (
+          <div className="space-y-1.5">
+            <h4 className="text-sm font-medium">Replies</h4>
+            {replies.map((r) => (
+              <div key={r.id} className="rounded-md border p-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="outline">{REPLY_NAMES[r.kind]}</Badge>
+                  <span className="font-medium">{r.pipeline_leads?.brand ?? r.from_address}</span>
+                  <span className="text-xs text-muted-foreground">{when(r.received_at)} · {r.subject}</span>
+                </div>
+                {r.snippet && <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{r.snippet}</p>}
+              </div>
+            ))}
           </div>
         )}
       </Card>
